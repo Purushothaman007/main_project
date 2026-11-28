@@ -207,7 +207,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 maxLength={100}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Prof. Rajesh Kumar"
+                placeholder="e.g. Prof. Ranjith Kumar"
                 disabled={isSubmitting}
               />
             </div>

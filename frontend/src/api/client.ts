@@ -8,6 +8,22 @@ import {
   User,
 } from '../types/auth';
 import { CreateLabRequest, JoinLabRequest, JoinLabResponse, Lab, LabStudent, StudentLabItem } from '../types/lab';
+import {
+  CreateSubmissionRequest,
+  ExecutionRequest,
+  ExecutionResponse,
+  QuestionUpsertRequest,
+  StudentQuestionDetail,
+  StudentSubmissionItem,
+  StudentWeekDetail,
+  StudentWeekSummary,
+  TeacherQuestionDetail,
+  TeacherQuestionSummary,
+  TeacherSubmissionItem,
+  TeacherWeekDetail,
+  TeacherWeekSummary,
+  WeekUpsertRequest,
+} from '../types/weeklyLab';
 
 const TOKEN_STORAGE_KEY = 'coding_lab_access_token';
 
@@ -117,5 +133,157 @@ export const joinLabApi = async (payload: JoinLabRequest): Promise<JoinLabRespon
 
 export const getStudentLabDetailApi = async (labId: number): Promise<StudentLabItem> => {
   const response = await api.get<StudentLabItem>(`/api/student/labs/${labId}`);
+  return response.data;
+};
+
+// Code Execution (existing platform endpoint)
+export const executeCodeApi = async (payload: ExecutionRequest): Promise<ExecutionResponse> => {
+  const response = await api.post<ExecutionResponse>('/api/v1/execute', payload, {
+    timeout: 30000,
+  });
+  return response.data;
+};
+
+// Teacher Weekly Lab APIs
+export const getTeacherLabWeeksApi = async (labId: number): Promise<TeacherWeekSummary[]> => {
+  const response = await api.get<TeacherWeekSummary[]>(`/api/teacher/labs/${labId}/weeks`);
+  return response.data;
+};
+
+export const createTeacherWeekApi = async (
+  labId: number,
+  payload: WeekUpsertRequest
+): Promise<TeacherWeekSummary> => {
+  const response = await api.post<TeacherWeekSummary>(`/api/teacher/labs/${labId}/weeks`, payload);
+  return response.data;
+};
+
+export const getTeacherWeekDetailApi = async (
+  labId: number,
+  weekId: number
+): Promise<TeacherWeekDetail> => {
+  const response = await api.get<TeacherWeekDetail>(`/api/teacher/labs/${labId}/weeks/${weekId}`);
+  return response.data;
+};
+
+export const updateTeacherWeekApi = async (
+  labId: number,
+  weekId: number,
+  payload: WeekUpsertRequest
+): Promise<TeacherWeekSummary> => {
+  const response = await api.put<TeacherWeekSummary>(
+    `/api/teacher/labs/${labId}/weeks/${weekId}`,
+    payload
+  );
+  return response.data;
+};
+
+export const getTeacherQuestionDetailApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number
+): Promise<TeacherQuestionDetail> => {
+  const response = await api.get<TeacherQuestionDetail>(
+    `/api/teacher/labs/${labId}/weeks/${weekId}/questions/${questionId}`
+  );
+  return response.data;
+};
+
+export const createTeacherQuestionApi = async (
+  labId: number,
+  weekId: number,
+  payload: QuestionUpsertRequest
+): Promise<TeacherQuestionDetail> => {
+  const response = await api.post<TeacherQuestionDetail>(
+    `/api/teacher/labs/${labId}/weeks/${weekId}/questions`,
+    payload
+  );
+  return response.data;
+};
+
+export const updateTeacherQuestionApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number,
+  payload: QuestionUpsertRequest
+): Promise<TeacherQuestionDetail> => {
+  const response = await api.put<TeacherQuestionDetail>(
+    `/api/teacher/labs/${labId}/weeks/${weekId}/questions/${questionId}`,
+    payload
+  );
+  return response.data;
+};
+
+export const toggleTeacherQuestionPublishApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number,
+  isPublished: boolean
+): Promise<TeacherQuestionSummary> => {
+  const response = await api.patch<TeacherQuestionSummary>(
+    `/api/teacher/labs/${labId}/weeks/${weekId}/questions/${questionId}/publish`,
+    { is_published: isPublished }
+  );
+  return response.data;
+};
+
+export const deleteTeacherQuestionApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number
+): Promise<void> => {
+  await api.delete(`/api/teacher/labs/${labId}/weeks/${weekId}/questions/${questionId}`);
+};
+
+export const getTeacherWeekSubmissionsApi = async (
+  labId: number,
+  weekId: number,
+  filters?: { questionId?: number; status?: string }
+): Promise<TeacherSubmissionItem[]> => {
+  const params: Record<string, string | number> = {};
+  if (filters?.questionId) params.question_id = filters.questionId;
+  if (filters?.status) params.status = filters.status;
+  const response = await api.get<TeacherSubmissionItem[]>(
+    `/api/teacher/labs/${labId}/weeks/${weekId}/submissions`,
+    { params }
+  );
+  return response.data;
+};
+
+// Student Weekly Lab APIs
+export const getStudentLabWeeksApi = async (labId: number): Promise<StudentWeekSummary[]> => {
+  const response = await api.get<StudentWeekSummary[]>(`/api/student/labs/${labId}/weeks`);
+  return response.data;
+};
+
+export const getStudentWeekDetailApi = async (
+  labId: number,
+  weekId: number
+): Promise<StudentWeekDetail> => {
+  const response = await api.get<StudentWeekDetail>(`/api/student/labs/${labId}/weeks/${weekId}`);
+  return response.data;
+};
+
+export const getStudentQuestionDetailApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number
+): Promise<StudentQuestionDetail> => {
+  const response = await api.get<StudentQuestionDetail>(
+    `/api/student/labs/${labId}/weeks/${weekId}/questions/${questionId}`
+  );
+  return response.data;
+};
+
+export const saveStudentSubmissionApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number,
+  payload: CreateSubmissionRequest
+): Promise<StudentSubmissionItem> => {
+  const response = await api.post<StudentSubmissionItem>(
+    `/api/student/labs/${labId}/weeks/${weekId}/questions/${questionId}/submissions`,
+    payload
+  );
   return response.data;
 };

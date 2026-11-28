@@ -15,22 +15,38 @@ const ROLE_HOME: Record<UserRole, string> = {
 
 const ADMIN_ROUTES = new Set(['/admin', '/admin/teachers']);
 const TEACHER_LAB_DETAIL_RE = /^\/teacher\/labs\/\d+$/;
+const TEACHER_WEEK_NEW_RE = /^\/teacher\/labs\/\d+\/weeks\/new$/;
+const TEACHER_WEEK_DETAIL_RE = /^\/teacher\/labs\/\d+\/weeks\/\d+$/;
+const TEACHER_WEEK_EDIT_RE = /^\/teacher\/labs\/\d+\/weeks\/\d+\/edit$/;
+const TEACHER_QUESTION_NEW_RE = /^\/teacher\/labs\/\d+\/weeks\/\d+\/questions\/new$/;
+const TEACHER_QUESTION_EDIT_RE = /^\/teacher\/labs\/\d+\/weeks\/\d+\/questions\/\d+\/edit$/;
+const TEACHER_WEEK_SUBMISSIONS_RE = /^\/teacher\/labs\/\d+\/weeks\/\d+\/submissions$/;
 
 const isAllowedTeacherRoute = (path: string): boolean => {
   return (
     path === '/teacher' ||
     path === '/teacher/labs/new' ||
-    TEACHER_LAB_DETAIL_RE.test(path)
+    TEACHER_LAB_DETAIL_RE.test(path) ||
+    TEACHER_WEEK_NEW_RE.test(path) ||
+    TEACHER_WEEK_DETAIL_RE.test(path) ||
+    TEACHER_WEEK_EDIT_RE.test(path) ||
+    TEACHER_QUESTION_NEW_RE.test(path) ||
+    TEACHER_QUESTION_EDIT_RE.test(path) ||
+    TEACHER_WEEK_SUBMISSIONS_RE.test(path)
   );
 };
 
 const STUDENT_LAB_DETAIL_RE = /^\/student\/labs\/\d+$/;
+const STUDENT_WEEK_DETAIL_RE = /^\/student\/labs\/\d+\/weeks\/\d+$/;
+const STUDENT_QUESTION_RE = /^\/student\/labs\/\d+\/weeks\/\d+\/questions\/\d+$/;
 
 const isAllowedStudentRoute = (path: string): boolean => {
   return (
     path === '/student' ||
     path === '/student/join' ||
-    STUDENT_LAB_DETAIL_RE.test(path)
+    STUDENT_LAB_DETAIL_RE.test(path) ||
+    STUDENT_WEEK_DETAIL_RE.test(path) ||
+    STUDENT_QUESTION_RE.test(path)
   );
 };
 

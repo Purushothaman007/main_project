@@ -7,6 +7,13 @@ import {
   getTeacherLabsApi,
 } from '../api/client';
 import { PortalLayout, PortalNavItem } from '../components/PortalLayout';
+import {
+  TeacherLabWeeksTab,
+  TeacherQuestionFormPage,
+  TeacherSubmissionsPage,
+  TeacherWeekDetailPage,
+  TeacherWeekFormPage,
+} from '../components/TeacherWeeklyViews';
 import { User } from '../types/auth';
 import { Lab, LabStudent } from '../types/lab';
 
@@ -38,8 +45,29 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
   onLogout,
 }) => {
   const isCreatePage = currentPath === '/teacher/labs/new';
+  const weekNewMatch = currentPath.match(/^\/teacher\/labs\/(\d+)\/weeks\/new$/);
+  const weekEditMatch = currentPath.match(/^\/teacher\/labs\/(\d+)\/weeks\/(\d+)\/edit$/);
+  const weekSubmissionsMatch = currentPath.match(
+    /^\/teacher\/labs\/(\d+)\/weeks\/(\d+)\/submissions$/
+  );
+  const questionNewMatch = currentPath.match(
+    /^\/teacher\/labs\/(\d+)\/weeks\/(\d+)\/questions\/new$/
+  );
+  const questionEditMatch = currentPath.match(
+    /^\/teacher\/labs\/(\d+)\/weeks\/(\d+)\/questions\/(\d+)\/edit$/
+  );
+  const weekDetailMatch = currentPath.match(/^\/teacher\/labs\/(\d+)\/weeks\/(\d+)$/);
   const detailMatch = currentPath.match(/^\/teacher\/labs\/(\d+)$/);
   const selectedLabId = detailMatch ? Number(detailMatch[1]) : null;
+  const isMyLabsRoot =
+    !isCreatePage &&
+    selectedLabId === null &&
+    !weekNewMatch &&
+    !weekEditMatch &&
+    !weekSubmissionsMatch &&
+    !questionNewMatch &&
+    !questionEditMatch &&
+    !weekDetailMatch;
 
   // My Labs state
   const [labs, setLabs] = useState<Lab[]>([]);
@@ -105,10 +133,10 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!isCreatePage && selectedLabId === null) {
+    if (isMyLabsRoot) {
       loadLabs();
     }
-  }, [isCreatePage, selectedLabId, loadLabs]);
+  }, [isMyLabsRoot, loadLabs]);
 
   useEffect(() => {
     if (selectedLabId !== null) {
@@ -149,7 +177,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
   const navItems: PortalNavItem[] = [
     {
       label: 'My Labs',
-      active: !isCreatePage && selectedLabId === null,
+      active: !isCreatePage,
       onClick: () => onNavigate('/teacher'),
     },
     {
@@ -170,7 +198,45 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
       onLogout={onLogout}
       navItems={navItems}
     >
-      {isCreatePage ? (
+      {weekNewMatch ? (
+        <TeacherWeekFormPage
+          labId={Number(weekNewMatch[1])}
+          weekId={null}
+          onNavigate={onNavigate}
+        />
+      ) : weekEditMatch ? (
+        <TeacherWeekFormPage
+          labId={Number(weekEditMatch[1])}
+          weekId={Number(weekEditMatch[2])}
+          onNavigate={onNavigate}
+        />
+      ) : weekSubmissionsMatch ? (
+        <TeacherSubmissionsPage
+          labId={Number(weekSubmissionsMatch[1])}
+          weekId={Number(weekSubmissionsMatch[2])}
+          onNavigate={onNavigate}
+        />
+      ) : questionNewMatch ? (
+        <TeacherQuestionFormPage
+          labId={Number(questionNewMatch[1])}
+          weekId={Number(questionNewMatch[2])}
+          questionId={null}
+          onNavigate={onNavigate}
+        />
+      ) : questionEditMatch ? (
+        <TeacherQuestionFormPage
+          labId={Number(questionEditMatch[1])}
+          weekId={Number(questionEditMatch[2])}
+          questionId={Number(questionEditMatch[3])}
+          onNavigate={onNavigate}
+        />
+      ) : weekDetailMatch ? (
+        <TeacherWeekDetailPage
+          labId={Number(weekDetailMatch[1])}
+          weekId={Number(weekDetailMatch[2])}
+          onNavigate={onNavigate}
+        />
+      ) : isCreatePage ? (
         <section className="portal-section">
           <div className="section-header">
             <h1>Create Lab</h1>
@@ -326,13 +392,10 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
               </div>
 
               {activeTab === 'assignments' && (
-                <div className="status-box">
-                  <p className="status-box-title">Assignments — Coming soon</p>
-                  <p className="status-box-text">
-                    Creating and managing coding assignments for this lab will be
-                    available in a future update.
-                  </p>
-                </div>
+                <TeacherLabWeeksTab
+                  labId={selectedLab.id}
+                  onNavigate={onNavigate}
+                />
               )}
 
               {activeTab === 'cat' && (

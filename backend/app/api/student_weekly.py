@@ -1,0 +1,274 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.core.security import require_student
+from app.models.code_submission import CodeSubmission
+from app.models.lab import Lab
+from app.models.lab_enrollment import LabEnrollment
+from app.models.lab_question import LabQuestion
+from app.models.lab_week import LabWeek
+from app.models.question_test_case import QuestionTestCase
+from app.models.user import User
+from app.schemas.weekly_lab import (
+    CreateSubmissionRequest,
+    StudentQuestionDetailResponse,
+    StudentQuestionListItem,
+    StudentSampleTestCase,
+    StudentSubmissionItem,
+    StudentWeekDetailResponse,
+    StudentWeekSummary,
+)
+
+router = APIRouter(prefix="/api/student", tags=["Student"])
+
+
+def _get_enrolled_lab(db: Session, lab_id: int, student_id: int) -> Lab:
+    lab = db.execute(
+        select(Lab)
+        .join(LabEnrollment, LabEnrollment.lab_id == Lab.id)
+        .where(Lab.id == lab_id, LabEnrollment.student_id == student_id)
+    ).scalar_one_or_none()
+    if lab is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Lab not found or you are not enrolled in this lab.",
+        )
+    return lab
+
+
+def _get_published_week(
+    db: Session, lab_id: int, week_id: int, student_id: int
+) -> tuple[Lab, LabWeek]:
+    lab = _get_enrolled_lab(db, lab_id, student_id)
+    week = db.execute(
+        select(LabWeek).where(
+            LabWeek.id == week_id,
+            LabWeek.lab_id == lab.id,
+            LabWeek.is_published.is_(True),
+        )
+    ).scalar_one_or_none()
+    if week is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Week not found.",
+        )
+    return lab, week
+
+
+def _get_published_question(
+    db: Session, lab_id: int, week_id: int, question_id: int, student_id: int
+) -> tuple[Lab, LabWeek, LabQuestion]:
+    lab, week = _get_published_week(db, lab_id, week_id, student_id)
+    question = db.execute(
+        select(LabQuestion).where(
+            LabQuestion.id == question_id,
+            LabQuestion.week_id == week.id,
+            LabQuestion.is_published.is_(True),
+        )
+    ).scalar_one_or_none()
+    if question is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Question not found.",
+        )
+    return lab, week, question
+
+
+@router.get("/labs/{lab_id}/weeks", response_model=list[StudentWeekSummary])
+def list_student_lab_weeks(
+    lab_id: int,
+    db: Session = Depends(get_db),
+    current_student: User = Depends(require_student),
+):
+    lab = _get_enrolled_lab(db, lab_id, current_student.id)
+
+    published_q_subq = (
+        select(
+            LabQuestion.week_id,
+            func.count(LabQuestion.id).label("question_count"),
+        )
+        .where(LabQuestion.is_published.is_(True))
+        .group_by(LabQuestion.week_id)
+        .subquery()
+    )
+
+    rows = db.execute(
+        select(
+            LabWeek,
+            func.coalesce(published_q_subq.c.question_count, 0).label("question_count"),
+        )
+        .outerjoin(published_q_subq, published_q_subq.c.week_id == LabWeek.id)
+        .where(LabWeek.lab_id == lab.id, LabWeek.is_published.is_(True))
+        .order_by(LabWeek.week_number.asc(), LabWeek.id.asc())
+    ).all()
+
+    return [
+        StudentWeekSummary(
+            id=week.id,
+            lab_id=week.lab_id,
+            week_number=week.week_number,
+            title=week.title,
+            instructions=week.instructions,
+            created_at=week.created_at,
+            question_count=q_count,
+        )
+        for week, q_count in rows
+    ]
+
+
+@router.get("/labs/{lab_id}/weeks/{week_id}", response_model=StudentWeekDetailResponse)
+def get_student_week_detail(
+    lab_id: int,
+    week_id: int,
+    db: Session = Depends(get_db),
+    current_student: User = Depends(require_student),
+):
+    lab, week = _get_published_week(db, lab_id, week_id, current_student.id)
+
+    sub_counts_subq = (
+        select(
+            CodeSubmission.question_id,
+            func.count(CodeSubmission.id).label("submission_count"),
+        )
+        .where(CodeSubmission.student_id == current_student.id)
+        .group_by(CodeSubmission.question_id)
+        .subquery()
+    )
+
+    rows = db.execute(
+        select(
+            LabQuestion,
+            func.coalesce(sub_counts_subq.c.submission_count, 0).label("submission_count"),
+        )
+        .outerjoin(sub_counts_subq, sub_counts_subq.c.question_id == LabQuestion.id)
+        .where(LabQuestion.week_id == week.id, LabQuestion.is_published.is_(True))
+        .order_by(LabQuestion.sequence_number.asc(), LabQuestion.id.asc())
+    ).all()
+
+    return StudentWeekDetailResponse(
+        id=week.id,
+        lab_id=week.lab_id,
+        lab_name=lab.name,
+        week_number=week.week_number,
+        title=week.title,
+        instructions=week.instructions,
+        created_at=week.created_at,
+        questions=[
+            StudentQuestionListItem(
+                id=q.id,
+                title=q.title,
+                points=q.points,
+                sequence_number=q.sequence_number,
+                submitted=sub_count > 0,
+                submission_count=sub_count,
+            )
+            for q, sub_count in rows
+        ],
+    )
+
+
+@router.get(
+    "/labs/{lab_id}/weeks/{week_id}/questions/{question_id}",
+    response_model=StudentQuestionDetailResponse,
+)
+def get_student_question_detail(
+    lab_id: int,
+    week_id: int,
+    question_id: int,
+    db: Session = Depends(get_db),
+    current_student: User = Depends(require_student),
+):
+    lab, week, question = _get_published_question(
+        db, lab_id, week_id, question_id, current_student.id
+    )
+
+    # Ordered published questions in this week for Question X of Y and Next/Prev links
+    ordered_q_ids = db.execute(
+        select(LabQuestion.id)
+        .where(LabQuestion.week_id == week.id, LabQuestion.is_published.is_(True))
+        .order_by(LabQuestion.sequence_number.asc(), LabQuestion.id.asc())
+    ).scalars().all()
+
+    idx = ordered_q_ids.index(question.id)
+    prev_id = ordered_q_ids[idx - 1] if idx > 0 else None
+    next_id = ordered_q_ids[idx + 1] if idx + 1 < len(ordered_q_ids) else None
+
+    # Only sample test cases are ever exposed to students
+    sample_test_cases = db.execute(
+        select(QuestionTestCase)
+        .where(
+            QuestionTestCase.question_id == question.id,
+            QuestionTestCase.is_sample.is_(True),
+        )
+        .order_by(QuestionTestCase.sequence_number.asc(), QuestionTestCase.id.asc())
+    ).scalars().all()
+
+    submissions = db.execute(
+        select(CodeSubmission)
+        .where(
+            CodeSubmission.question_id == question.id,
+            CodeSubmission.student_id == current_student.id,
+        )
+        .order_by(CodeSubmission.submitted_at.desc(), CodeSubmission.id.desc())
+    ).scalars().all()
+
+    return StudentQuestionDetailResponse(
+        id=question.id,
+        week_id=week.id,
+        week_number=week.week_number,
+        week_title=week.title,
+        lab_id=lab.id,
+        lab_name=lab.name,
+        title=question.title,
+        problem_statement=question.problem_statement,
+        input_format=question.input_format,
+        output_format=question.output_format,
+        constraints_text=question.constraints_text,
+        sample_input=question.sample_input,
+        sample_output=question.sample_output,
+        points=question.points,
+        sequence_number=question.sequence_number,
+        question_index=idx + 1,
+        total_questions=len(ordered_q_ids),
+        prev_question_id=prev_id,
+        next_question_id=next_id,
+        sample_test_cases=[
+            StudentSampleTestCase.model_validate(tc) for tc in sample_test_cases
+        ],
+        submissions=[
+            StudentSubmissionItem.model_validate(sub) for sub in submissions
+        ],
+    )
+
+
+@router.post(
+    "/labs/{lab_id}/weeks/{week_id}/questions/{question_id}/submissions",
+    response_model=StudentSubmissionItem,
+    status_code=status.HTTP_201_CREATED,
+)
+def save_student_submission(
+    lab_id: int,
+    week_id: int,
+    question_id: int,
+    payload: CreateSubmissionRequest,
+    db: Session = Depends(get_db),
+    current_student: User = Depends(require_student),
+):
+    _, _, question = _get_published_question(
+        db, lab_id, week_id, question_id, current_student.id
+    )
+
+    submission = CodeSubmission(
+        question_id=question.id,
+        student_id=current_student.id,
+        language=payload.language,
+        source_code=payload.source_code,
+        status=payload.status,
+        execution_result=payload.execution_result,
+    )
+    db.add(submission)
+    db.commit()
+    db.refresh(submission)
+    return StudentSubmissionItem.model_validate(submission)

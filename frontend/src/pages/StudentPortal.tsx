@@ -6,6 +6,11 @@ import {
   joinLabApi,
 } from '../api/client';
 import { PortalLayout, PortalNavItem } from '../components/PortalLayout';
+import {
+  StudentLabWeeksTab,
+  StudentQuestionEditorPage,
+  StudentWeekDetailPage,
+} from '../components/StudentWeeklyViews';
 import { User } from '../types/auth';
 import { StudentLabItem } from '../types/lab';
 
@@ -35,8 +40,21 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   onLogout,
 }) => {
   const isJoinPage = currentPath === '/student/join';
+  const questionMatch = currentPath.match(
+    /^\/student\/labs\/(\d+)\/weeks\/(\d+)\/questions\/(\d+)$/
+  );
+  const weekDetailMatch = currentPath.match(
+    /^\/student\/labs\/(\d+)\/weeks\/(\d+)$/
+  );
   const detailMatch = currentPath.match(/^\/student\/labs\/(\d+)$/);
   const selectedLabId = detailMatch ? Number(detailMatch[1]) : null;
+  const isMyLabsRoot =
+    !isJoinPage &&
+    selectedLabId === null &&
+    !weekDetailMatch &&
+    !questionMatch;
+
+  const [labSubTab, setLabSubTab] = useState<'assignments' | 'cat'>('assignments');
 
   // My Labs state
   const [labs, setLabs] = useState<StudentLabItem[]>([]);
@@ -82,13 +100,14 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!isJoinPage && selectedLabId === null) {
+    if (isMyLabsRoot) {
       loadLabs();
     }
-  }, [isJoinPage, selectedLabId, loadLabs]);
+  }, [isMyLabsRoot, loadLabs]);
 
   useEffect(() => {
     if (selectedLabId !== null) {
+      setLabSubTab('assignments');
       loadLabDetail(selectedLabId);
     }
   }, [selectedLabId, loadLabDetail]);
@@ -113,7 +132,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const navItems: PortalNavItem[] = [
     {
       label: 'My Labs',
-      active: !isJoinPage && selectedLabId === null,
+      active: !isJoinPage,
       onClick: () => onNavigate('/student'),
     },
     {
@@ -134,7 +153,20 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       onLogout={onLogout}
       navItems={navItems}
     >
-      {isJoinPage ? (
+      {questionMatch ? (
+        <StudentQuestionEditorPage
+          labId={Number(questionMatch[1])}
+          weekId={Number(questionMatch[2])}
+          questionId={Number(questionMatch[3])}
+          onNavigate={onNavigate}
+        />
+      ) : weekDetailMatch ? (
+        <StudentWeekDetailPage
+          labId={Number(weekDetailMatch[1])}
+          weekId={Number(weekDetailMatch[2])}
+          onNavigate={onNavigate}
+        />
+      ) : isJoinPage ? (
         <section className="portal-section">
           <div className="section-header">
             <h1>Join a Lab</h1>
@@ -242,17 +274,40 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               </div>
 
               <div className="subtabs" role="tablist" aria-label="Lab sections">
-                <span className="subtab-btn is-active">Assignments</span>
-                <span className="subtab-btn" style={{ opacity: 0.5 }}>CAT</span>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={labSubTab === 'assignments'}
+                  className={`subtab-btn ${labSubTab === 'assignments' ? 'is-active' : ''}`}
+                  onClick={() => setLabSubTab('assignments')}
+                >
+                  Assignments
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={labSubTab === 'cat'}
+                  className={`subtab-btn ${labSubTab === 'cat' ? 'is-active' : ''}`}
+                  onClick={() => setLabSubTab('cat')}
+                >
+                  CAT
+                </button>
               </div>
 
-              <div className="status-box">
-                <p className="status-box-title">Coming soon</p>
-                <p className="status-box-text">
-                  Coding assignments and CAT exams for this lab will be available
-                  in a future update.
-                </p>
-              </div>
+              {labSubTab === 'assignments' ? (
+                <StudentLabWeeksTab
+                  labId={selectedLab.id}
+                  onNavigate={onNavigate}
+                />
+              ) : (
+                <div className="status-box">
+                  <p className="status-box-title">CAT — Coming soon</p>
+                  <p className="status-box-text">
+                    Continuous Assessment Tests for this lab will be available in
+                    a future update.
+                  </p>
+                </div>
+              )}
             </>
           ) : null}
         </section>
