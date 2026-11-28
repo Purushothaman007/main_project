@@ -29,3 +29,16 @@ export interface CreateTeacherRequest {
   email: string;
   password: string;
 }
+
+export interface RecentTeacherItem {
+  id: number;
+  name: string;
+  email: string;
+  created_at: string;
+}
+
+export interface AdminDashboardResponse {
+  total_teachers: number;
+  total_students: number;
+  recent_teachers: RecentTeacherItem[];
+}

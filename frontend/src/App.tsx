@@ -13,6 +13,27 @@ const ROLE_HOME: Record<UserRole, string> = {
   student: '/student',
 };
 
+const ADMIN_ROUTES = new Set(['/admin', '/admin/teachers']);
+const TEACHER_LAB_DETAIL_RE = /^\/teacher\/labs\/\d+$/;
+
+const isAllowedTeacherRoute = (path: string): boolean => {
+  return (
+    path === '/teacher' ||
+    path === '/teacher/labs/new' ||
+    TEACHER_LAB_DETAIL_RE.test(path)
+  );
+};
+
+const STUDENT_LAB_DETAIL_RE = /^\/student\/labs\/\d+$/;
+
+const isAllowedStudentRoute = (path: string): boolean => {
+  return (
+    path === '/student' ||
+    path === '/student/join' ||
+    STUDENT_LAB_DETAIL_RE.test(path)
+  );
+};
+
 const normalizePath = (pathname: string): string => {
   if (pathname.length > 1 && pathname.endsWith('/')) {
     return pathname.slice(0, -1);
@@ -108,6 +129,15 @@ export const App: React.FC = () => {
     }
 
     const expectedHome = ROLE_HOME[user.role];
+    if (user.role === 'admin' && ADMIN_ROUTES.has(path)) {
+      return;
+    }
+    if (user.role === 'teacher' && isAllowedTeacherRoute(path)) {
+      return;
+    }
+    if (user.role === 'student' && isAllowedStudentRoute(path)) {
+      return;
+    }
     if (path !== expectedHome) {
       navigate(expectedHome, true);
     }
@@ -139,14 +169,35 @@ export const App: React.FC = () => {
   }
 
   if (user.role === 'admin') {
-    return <AdminPortal user={user} onLogout={handleLogout} />;
+    return (
+      <AdminPortal
+        user={user}
+        currentPath={path}
+        onNavigate={navigate}
+        onLogout={handleLogout}
+      />
+    );
   }
 
   if (user.role === 'teacher') {
-    return <TeacherPortal user={user} onLogout={handleLogout} />;
+    return (
+      <TeacherPortal
+        user={user}
+        currentPath={path}
+        onNavigate={navigate}
+        onLogout={handleLogout}
+      />
+    );
   }
 
-  return <StudentPortal user={user} onLogout={handleLogout} />;
+  return (
+    <StudentPortal
+      user={user}
+      currentPath={path}
+      onNavigate={navigate}
+      onLogout={handleLogout}
+    />
+  );
 };
 
 export default App;

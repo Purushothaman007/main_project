@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
@@ -59,3 +60,18 @@ class RegisterRequest(_CreateAccountRequest):
 
 class CreateTeacherRequest(_CreateAccountRequest):
     pass
+
+
+class RecentTeacherItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    email: str
+    created_at: datetime
+
+
+class AdminDashboardResponse(BaseModel):
+    total_teachers: int
+    total_students: int
+    recent_teachers: list[RecentTeacherItem]

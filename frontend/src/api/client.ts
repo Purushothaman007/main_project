@@ -1,11 +1,13 @@
 import axios from 'axios';
 import {
+  AdminDashboardResponse,
   CreateTeacherRequest,
   LoginRequest,
   LoginResponse,
   RegisterRequest,
   User,
 } from '../types/auth';
+import { CreateLabRequest, JoinLabRequest, JoinLabResponse, Lab, LabStudent, StudentLabItem } from '../types/lab';
 
 const TOKEN_STORAGE_KEY = 'coding_lab_access_token';
 
@@ -75,5 +77,45 @@ export const getMeApi = async (): Promise<User> => {
 
 export const createTeacherApi = async (payload: CreateTeacherRequest): Promise<User> => {
   const response = await api.post<User>('/api/admin/teachers', payload);
+  return response.data;
+};
+
+export const getAdminDashboardApi = async (): Promise<AdminDashboardResponse> => {
+  const response = await api.get<AdminDashboardResponse>('/api/admin/dashboard');
+  return response.data;
+};
+
+export const getTeacherLabsApi = async (): Promise<Lab[]> => {
+  const response = await api.get<Lab[]>('/api/teacher/labs');
+  return response.data;
+};
+
+export const createTeacherLabApi = async (payload: CreateLabRequest): Promise<Lab> => {
+  const response = await api.post<Lab>('/api/teacher/labs', payload);
+  return response.data;
+};
+
+export const getTeacherLabDetailApi = async (labId: number): Promise<Lab> => {
+  const response = await api.get<Lab>(`/api/teacher/labs/${labId}`);
+  return response.data;
+};
+
+export const getLabStudentsApi = async (labId: number): Promise<LabStudent[]> => {
+  const response = await api.get<LabStudent[]>(`/api/teacher/labs/${labId}/students`);
+  return response.data;
+};
+
+export const getStudentLabsApi = async (): Promise<StudentLabItem[]> => {
+  const response = await api.get<StudentLabItem[]>('/api/student/labs');
+  return response.data;
+};
+
+export const joinLabApi = async (payload: JoinLabRequest): Promise<JoinLabResponse> => {
+  const response = await api.post<JoinLabResponse>('/api/student/labs/join', payload);
+  return response.data;
+};
+
+export const getStudentLabDetailApi = async (labId: number): Promise<StudentLabItem> => {
+  const response = await api.get<StudentLabItem>(`/api/student/labs/${labId}`);
   return response.data;
 };

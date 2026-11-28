@@ -8,6 +8,8 @@ from app.api.v1.execute import router as execute_router
 from app.api.v1.hints import router as hints_router
 from app.api.auth import router as auth_router
 from app.api.admin import router as admin_router
+from app.api.teacher import router as teacher_router
+from app.api.student import router as student_router
 
 setup_logging()
 
@@ -65,5 +67,7 @@ app.add_middleware(
 app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(admin_router)
+app.include_router(teacher_router)
+app.include_router(student_router)
 app.include_router(execute_router, prefix=settings.API_V1_STR)
 app.include_router(hints_router)

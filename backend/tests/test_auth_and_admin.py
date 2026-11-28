@@ -231,3 +231,48 @@ def test_student_and_teacher_cannot_access_admin_endpoints(client: TestClient):
         json={"name": "Z", "email": "z@college.edu", "password": "Password123"},
     )
     assert unauth_attempt.status_code == 401
+
+
+def test_admin_dashboard_returns_counts_and_recent_teachers(client: TestClient):
+    admin_token = client.post(
+        "/api/auth/login",
+        json={"email": "admin@college.edu", "password": "AdminPass123"},
+    ).json()["access_token"]
+
+    # Create 1 teacher and 1 student
+    client.post(
+        "/api/admin/teachers",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={"name": "Prof. Ada", "email": "ada@college.edu", "password": "Password123"},
+    )
+    client.post(
+        "/api/auth/register",
+        json={"name": "Student One", "email": "student1@college.edu", "password": "Password123"},
+    )
+
+    res = client.get(
+        "/api/admin/dashboard",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["total_teachers"] == 1
+    assert data["total_students"] == 1
+    assert len(data["recent_teachers"]) == 1
+    teacher = data["recent_teachers"][0]
+    assert teacher["name"] == "Prof. Ada"
+    assert teacher["email"] == "ada@college.edu"
+    assert "created_at" in teacher
+    assert "password_hash" not in teacher
+    assert "password" not in teacher
+
+    # Non-admin cannot access dashboard
+    stu_token = client.post(
+        "/api/auth/login",
+        json={"email": "student1@college.edu", "password": "Password123"},
+    ).json()["access_token"]
+    forbidden = client.get(
+        "/api/admin/dashboard",
+        headers={"Authorization": f"Bearer {stu_token}"},
+    )
+    assert forbidden.status_code == 403
