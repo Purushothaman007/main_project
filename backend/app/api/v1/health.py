@@ -1,12 +1,28 @@
-from fastapi import APIRouter
-from app.schemas.health import HealthResponse, ExecutionHealthResponse
+from fastapi import APIRouter, HTTPException, status
+from app.schemas.health import HealthResponse, ExecutionHealthResponse, DatabaseHealthResponse
 from app.services.docker_service import docker_service
+from app.core.config import settings
+from app.core.database import check_db_connection
 
 router = APIRouter()
 
 @router.get("/health", response_model=HealthResponse, tags=["Health"])
 async def get_health():
     return HealthResponse(status="healthy")
+
+@router.get("/health/db", response_model=DatabaseHealthResponse, tags=["Health"])
+async def get_db_health():
+    connected, error = check_db_connection()
+    if not connected:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Database connection failed: {error}",
+        )
+    return DatabaseHealthResponse(
+        status="healthy",
+        database=settings.DB_NAME,
+        connected=True,
+    )
 
 @router.get("/health/execution", response_model=ExecutionHealthResponse, tags=["Health"])
 async def get_execution_health():

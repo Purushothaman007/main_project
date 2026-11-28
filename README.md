@@ -6,8 +6,8 @@ Module 1 of a college programming laboratory and examination platform: a browser
 
 ## Technical Architecture & Stack
 
-* **Frontend:** React + Vite + TypeScript, Monaco Editor (`@monaco-editor/react`), Axios, Glassmorphism Dark UI Design Tokens (Vanilla CSS).
-* **Backend:** Python + FastAPI + Pydantic v2 + Uvicorn, Docker SDK for Python (`docker` package).
+* **Frontend:** React + Vite + TypeScript, Axios (Clean academic auth & role portals UI).
+* **Backend:** Python + FastAPI + Pydantic v2 + SQLAlchemy + `psycopg` + `bcrypt` + `PyJWT` + Uvicorn.
 * **Execution Sandboxing:** Docker Engine, one image per language, strict resource limits (1 CPU core, 256MB RAM, 64 PIDs, network disabled, capability drop `ALL`, non-root `sandbox` UID 1000).
 * **Supported Languages (v1):** Python 3.11, Java 17, C++ (GCC).
 
@@ -67,17 +67,30 @@ docker build -t college-code-java:17 -f docker/java/Dockerfile docker/java
 docker build -t college-code-cpp:gcc -f docker/cpp/Dockerfile docker/cpp
 ```
 
-### 2. Start the Backend API Server
+### 2. Configure Environment & Start the Backend API Server
+Copy `backend/.env.example` to `backend/.env` and fill in your PostgreSQL (`coding_lab_db`) credentials and `AUTH_SECRET_KEY`:
+
+```env
+DB_HOST=localhost
+DB_PORT=5432
+DB_NAME=coding_lab_db
+DB_USER=your_postgres_username
+DB_PASSWORD=your_postgres_password
+AUTH_SECRET_KEY=change-this-to-a-long-random-secret-key
+AUTH_TOKEN_EXPIRE_MINUTES=480
+```
+
+Then activate the virtual environment, install dependencies, and start Uvicorn:
 ```bash
 cd backend
 python -m venv .venv
 .\.venv\Scripts\activate
 pip install -r requirements.txt
-uvicorn app.main:app --host [IP_ADDRESS] --port 8001 --reload
+uvicorn app.main:app --host 127.0.0.1 --port 8001 --reload
 ```
-Swagger UI will be accessible at: `http://[IP_ADDRESS]/docs`
+Swagger UI will be accessible at: `http://127.0.0.1:8001/docs`
 
-### 3. Start the Frontend IDE
+### 3. Start the Frontend
 In a new terminal:
 ```bash
 cd frontend
@@ -85,6 +98,45 @@ npm install
 npm run dev
 ```
 Open `http://localhost:3000` in your browser.
+
+---
+
+## Authentication & Admin API
+
+### `GET /health/db`
+Verifies connectivity to PostgreSQL (`coding_lab_db`) and `public.users`.
+
+### `POST /api/auth/login`
+```json
+{
+  "email": "admin@college.edu",
+  "password": "your-password"
+}
+```
+Returns `access_token`, `token_type`, and `user` (`id`, `name`, `email`, `role`).
+
+### `GET /api/auth/me`
+Requires `Authorization: Bearer <access_token>`. Returns the authenticated user's `id`, `name`, `email`, and `role`.
+
+### `POST /api/auth/register`
+Registers a student account (server enforces `role = "student"`):
+```json
+{
+  "name": "Ananya Sharma",
+  "email": "ananya@college.edu",
+  "password": "StrongPassword123"
+}
+```
+
+### `POST /api/admin/teachers`
+Requires an `admin` bearer token (`Authorization: Bearer <admin_token>`). Creates a teacher account (server enforces `role = "teacher"`):
+```json
+{
+  "name": "Prof. Rajesh Kumar",
+  "email": "rajesh@college.edu",
+  "password": "InitialPassword123"
+}
+```
 
 ---
 

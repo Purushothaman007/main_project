@@ -1,97 +1,152 @@
-import React, { useState } from 'react';
-import { SupportedLanguage, ExecutionResponse } from './types/execution';
-import { Question } from './types/question';
-import { DEFAULT_SNIPPETS } from './utils/defaultSnippets';
-import { Header } from './components/Header';
-import { CodeEditor } from './components/CodeEditor';
-import { StdinPanel } from './components/StdinPanel';
-import { OutputPanel } from './components/OutputPanel';
-import { HintPanel } from './components/HintPanel';
-import { QuestionSidebar } from './components/QuestionSidebar';
-import { executeCodeApi } from './api/client';
+import React, { useCallback, useEffect, useState } from 'react';
+import { clearStoredToken, getMeApi, getStoredToken } from './api/client';
+import { AdminPortal } from './pages/AdminPortal';
+import { LoginPage } from './pages/LoginPage';
+import { RegisterPage } from './pages/RegisterPage';
+import { StudentPortal } from './pages/StudentPortal';
+import { TeacherPortal } from './pages/TeacherPortal';
+import { User, UserRole } from './types/auth';
+
+const ROLE_HOME: Record<UserRole, string> = {
+  admin: '/admin',
+  teacher: '/teacher',
+  student: '/student',
+};
+
+const normalizePath = (pathname: string): string => {
+  if (pathname.length > 1 && pathname.endsWith('/')) {
+    return pathname.slice(0, -1);
+  }
+  return pathname;
+};
 
 export const App: React.FC = () => {
-  const [language, setLanguage] = useState<SupportedLanguage>('python');
-  const [code, setCode] = useState<string>(DEFAULT_SNIPPETS.python);
-  const [stdin, setStdin] = useState<string>('');
-  const [result, setResult] = useState<ExecutionResponse | null>(null);
-  const [isRunning, setIsRunning] = useState<boolean>(false);
-  const [activeQuestion, setActiveQuestion] = useState<Question | null>(null);
-
-  const handleLanguageChange = (newLang: SupportedLanguage) => {
-    setLanguage(newLang);
-    setCode(DEFAULT_SNIPPETS[newLang]);
-    setResult(null);
-  };
-
-  const handleClear = () => {
-    setCode(DEFAULT_SNIPPETS[language]);
-    setStdin('');
-    setResult(null);
-  };
-
-  const handleRun = async () => {
-    setIsRunning(true);
-    setResult(null);
-    try {
-      const response = await executeCodeApi({
-        language,
-        code,
-        stdin,
-      });
-      setResult(response);
-    } catch (error) {
-      console.error('Execution request error:', error);
-    } finally {
-      setIsRunning(false);
-    }
-  };
-
-  return (
-    <div className="app-container">
-      <Header
-        language={language}
-        onLanguageChange={handleLanguageChange}
-        onRun={handleRun}
-        onClear={handleClear}
-        isRunning={isRunning}
-      />
-
-      <div className="workspace">
-        {/* Collapsible question sidebar */}
-        <QuestionSidebar
-          activeQuestion={activeQuestion}
-          onSelectQuestion={setActiveQuestion}
-        />
-
-        {/* Main split view */}
-        <main className="main-content">
-          <div className="left-pane">
-            <CodeEditor
-              language={language}
-              code={code}
-              onChange={setCode}
-            />
-            <StdinPanel
-              stdin={stdin}
-              onChange={setStdin}
-              disabled={isRunning}
-            />
-          </div>
-
-          <div className="right-pane">
-            <OutputPanel result={result} isRunning={isRunning} />
-            <HintPanel
-              language={language}
-              sourceCode={code}
-              errorOutput={result?.stderr ?? ''}
-              problemStatement={activeQuestion?.aiContext ?? ''}
-            />
-          </div>
-        </main>
-      </div>
-    </div>
+  const [user, setUser] = useState<User | null>(null);
+  const [isCheckingAuth, setIsCheckingAuth] = useState<boolean>(
+    Boolean(getStoredToken())
   );
+  const [path, setPath] = useState<string>(() =>
+    normalizePath(window.location.pathname)
+  );
+
+  const navigate = useCallback((nextPath: string, replace = false) => {
+    const normalized = normalizePath(nextPath);
+    if (normalizePath(window.location.pathname) !== normalized) {
+      if (replace) {
+        window.history.replaceState(null, '', normalized);
+      } else {
+        window.history.pushState(null, '', normalized);
+      }
+    }
+    setPath(normalized);
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setPath(normalizePath(window.location.pathname));
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  useEffect(() => {
+    const token = getStoredToken();
+    if (!token) {
+      setIsCheckingAuth(false);
+      return;
+    }
+
+    let cancelled = false;
+    getMeApi()
+      .then((currentUser) => {
+        if (!cancelled) {
+          setUser(currentUser);
+        }
+      })
+      .catch(() => {
+        clearStoredToken();
+        if (!cancelled) {
+          setUser(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsCheckingAuth(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleAuthSuccess = useCallback(
+    (authenticatedUser: User) => {
+      setUser(authenticatedUser);
+      navigate(ROLE_HOME[authenticatedUser.role], true);
+    },
+    [navigate]
+  );
+
+  const handleLogout = useCallback(() => {
+    clearStoredToken();
+    setUser(null);
+    navigate('/login', true);
+  }, [navigate]);
+
+  // Enforce route guards
+  useEffect(() => {
+    if (isCheckingAuth) {
+      return;
+    }
+
+    if (!user) {
+      if (path !== '/login' && path !== '/register') {
+        navigate('/login', true);
+      }
+      return;
+    }
+
+    const expectedHome = ROLE_HOME[user.role];
+    if (path !== expectedHome) {
+      navigate(expectedHome, true);
+    }
+  }, [isCheckingAuth, user, path, navigate]);
+
+  if (isCheckingAuth) {
+    return (
+      <div className="auth-shell">
+        <p className="loading-text">Verifying session...</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    if (path === '/register') {
+      return (
+        <RegisterPage
+          onAuthSuccess={handleAuthSuccess}
+          onNavigateLogin={() => navigate('/login')}
+        />
+      );
+    }
+    return (
+      <LoginPage
+        onAuthSuccess={handleAuthSuccess}
+        onNavigateRegister={() => navigate('/register')}
+      />
+    );
+  }
+
+  if (user.role === 'admin') {
+    return <AdminPortal user={user} onLogout={handleLogout} />;
+  }
+
+  if (user.role === 'teacher') {
+    return <TeacherPortal user={user} onLogout={handleLogout} />;
+  }
+
+  return <StudentPortal user={user} onLogout={handleLogout} />;
 };
 
 export default App;

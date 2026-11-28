@@ -1,4 +1,5 @@
 from pathlib import Path
+from urllib.parse import quote_plus
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field
@@ -6,6 +7,18 @@ from pydantic import Field
 class Settings(BaseSettings):
     PROJECT_NAME: str = "Standardized Code Execution API"
     API_V1_STR: str = "/api/v1"
+
+    # PostgreSQL Database
+    DB_HOST: str = Field(default="localhost", description="PostgreSQL host")
+    DB_PORT: int = Field(default=5432, description="PostgreSQL port")
+    DB_NAME: str = Field(default="coding_lab_db", description="PostgreSQL database name")
+    DB_USER: str = Field(default="", description="PostgreSQL username")
+    DB_PASSWORD: str = Field(default="", description="PostgreSQL password")
+    DATABASE_URL: str = Field(default="", description="Optional full SQLAlchemy database URL override")
+
+    # Authentication
+    AUTH_SECRET_KEY: str = Field(default="", description="Secret key for signing auth tokens")
+    AUTH_TOKEN_EXPIRE_MINUTES: int = Field(default=480, description="Auth token expiration in minutes")
     
     # Resource Limits (Section 10)
     CPU_LIMIT: float = Field(default=1.0, description="CPU limit in cores")
@@ -22,6 +35,14 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = Field(default="gemini-3.8-flash", description="Gemini model name")
     GROQ_API_KEY: str = Field(default="", description="Groq API key for hint fallback")
     GROQ_MODEL: str = Field(default="llama-3.3-70b-versatile", description="Groq model name")
+
+    @property
+    def sqlalchemy_database_url(self) -> str:
+        if self.DATABASE_URL:
+            return self.DATABASE_URL
+        user = quote_plus(self.DB_USER)
+        password = quote_plus(self.DB_PASSWORD)
+        return f"postgresql+psycopg://{user}:{password}@{self.DB_HOST}:{self.DB_PORT}/{self.DB_NAME}"
 
     model_config = SettingsConfigDict(
         env_file=Path(__file__).resolve().parents[2] / ".env",
