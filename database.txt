@@ -1,0 +1,147 @@
+User table
+
+CREATE TABLE users (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    email VARCHAR(255) NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role VARCHAR(20) NOT NULL
+        CHECK (role IN ('admin', 'teacher', 'student')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+
+
+
+Admin:
+
+Email : admin@cit.edu.in
+Password : admin
+
+
+-- update users
+-- set password_hash='2b12$Vjk2Ow3tsUBCNBPh/UHcVuIi/w32KqH5HV0vU5uPhQpxsKEOBjnj.'
+-- where id=1;
+
+
+USERS:
+
+teacher1@cit.edu.in
+Password:teacher1
+
+
+student1@cit.edu.in
+Password:student1
+
+
+
+
+
+
+
+
+
+
+CREATE TABLE public.labs (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name VARCHAR(350) NOT NULL,
+    description TEXT,
+    teacher_id BIGINT NOT NULL
+        REFERENCES public.users(id) ON DELETE RESTRICT,
+    join_code VARCHAR(50) NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+
+CREATE TABLE public.lab_enrollments (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    lab_id BIGINT NOT NULL
+        REFERENCES public.labs(id) ON DELETE CASCADE,
+    student_id BIGINT NOT NULL
+        REFERENCES public.users(id) ON DELETE CASCADE,
+    joined_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT uq_lab_enrollments_lab_student
+        UNIQUE (lab_id, student_id)
+);
+
+
+
+
+CREATE TABLE public.lab_weeks (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    lab_id BIGINT NOT NULL
+        REFERENCES public.labs(id) ON DELETE CASCADE,
+    week_number INTEGER NOT NULL CHECK (week_number > 0),
+    title VARCHAR(150) NOT NULL,
+    instructions TEXT,
+    is_published BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT uq_lab_weeks_lab_week
+        UNIQUE (lab_id, week_number)
+);
+
+
+CREATE TABLE public.lab_questions (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    week_id BIGINT NOT NULL
+        REFERENCES public.lab_weeks(id) ON DELETE CASCADE,
+    title VARCHAR(200) NOT NULL,
+    problem_statement TEXT NOT NULL,
+    input_format TEXT,
+    output_format TEXT,
+    constraints_text TEXT,
+    sample_input TEXT,
+    sample_output TEXT,
+    points INTEGER NOT NULL DEFAULT 0 CHECK (points >= 0),
+    sequence_number INTEGER NOT NULL DEFAULT 1 CHECK (sequence_number > 0),
+    is_published BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT uq_lab_questions_week_sequence
+        UNIQUE (week_id, sequence_number)
+);
+
+
+CREATE TABLE public.question_test_cases (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    question_id BIGINT NOT NULL
+        REFERENCES public.lab_questions(id) ON DELETE CASCADE,
+    input_data TEXT NOT NULL,
+    expected_output TEXT NOT NULL,
+    is_sample BOOLEAN NOT NULL DEFAULT FALSE,
+    sequence_number INTEGER NOT NULL CHECK (sequence_number > 0),
+
+    CONSTRAINT uq_question_test_cases_sequence
+        UNIQUE (question_id, sequence_number)
+);
+
+
+CREATE TABLE public.code_submissions (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    question_id BIGINT NOT NULL
+        REFERENCES public.lab_questions(id) ON DELETE CASCADE,
+    student_id BIGINT NOT NULL
+        REFERENCES public.users(id) ON DELETE CASCADE,
+    language VARCHAR(30) NOT NULL,
+    source_code TEXT NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'saved'
+        CHECK (status IN ('saved', 'running', 'completed', 'failed')),
+    execution_result JSONB,
+    submitted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+
+CREATE INDEX idx_lab_weeks_lab_id
+    ON public.lab_weeks(lab_id);
+
+CREATE INDEX idx_lab_questions_week_id
+    ON public.lab_questions(week_id);
+
+CREATE INDEX idx_question_test_cases_question_id
+    ON public.question_test_cases(question_id);
+
+CREATE INDEX idx_code_submissions_student_question
+    ON public.code_submissions(student_id, question_id);
+
