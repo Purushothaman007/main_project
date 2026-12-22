@@ -1,4 +1,4 @@
-import Editor from '@monaco-editor/react';
+import Editor, { OnMount } from '@monaco-editor/react';
 import { Code2, Play, Save, Terminal, X } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
@@ -26,6 +26,60 @@ const STARTER_CODE: Record<SupportedLanguage, string> = {
   python: '# Write your Python solution here\n',
   java: 'import java.util.*;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner sc = new Scanner(System.in);\n        // Write your Java solution here\n    }\n}\n',
   cpp: '#include <iostream>\nusing namespace std;\n\nint main() {\n    // Write your C++ solution here\n    return 0;\n}\n',
+};
+
+/**
+ * Applies client-side copy, cut, paste, and context menu restrictions
+ * to a Weekly Assignment Monaco editor instance.
+ * Note: Client-side restrictions are not foolproof security controls.
+ */
+const applyWeeklyAssignmentEditorRestrictions: OnMount = (editor, monaco) => {
+  // 1. Override Monaco clipboard commands (Ctrl/Cmd + C, V, X)
+  const noop = () => {};
+  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyC, noop);
+  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyV, noop);
+  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyX, noop);
+
+  // 2. Intercept matching keydown events before the browser fires native clipboard actions
+  const keyDownDisposable = editor.onKeyDown((e) => {
+    const hasPrimaryModifier = e.ctrlKey || e.metaKey;
+    if (!hasPrimaryModifier || e.altKey) {
+      return;
+    }
+
+    const isCopy = !e.shiftKey && e.keyCode === monaco.KeyCode.KeyC;
+    const isCut = !e.shiftKey && e.keyCode === monaco.KeyCode.KeyX;
+    const isPaste = e.keyCode === monaco.KeyCode.KeyV;
+
+    if (isCopy || isCut || isPaste) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  });
+
+  // 3. Block native clipboard & context menu events inside the editor DOM node
+  const domNode = editor.getDomNode();
+  const blockEvent = (event: Event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
+  if (domNode) {
+    domNode.addEventListener('copy', blockEvent, true);
+    domNode.addEventListener('cut', blockEvent, true);
+    domNode.addEventListener('paste', blockEvent, true);
+    domNode.addEventListener('contextmenu', blockEvent, true);
+  }
+
+  editor.onDidDispose(() => {
+    keyDownDisposable.dispose();
+    if (domNode) {
+      domNode.removeEventListener('copy', blockEvent, true);
+      domNode.removeEventListener('cut', blockEvent, true);
+      domNode.removeEventListener('paste', blockEvent, true);
+      domNode.removeEventListener('contextmenu', blockEvent, true);
+    }
+  });
 };
 
 // 1. Published weeks list inside Student Lab Details
@@ -558,6 +612,7 @@ export const StudentQuestionEditorPage: React.FC<{
             height="100%"
             language={language}
             value={currentCode}
+            onMount={applyWeeklyAssignmentEditorRestrictions}
             onChange={(val) =>
               setCodeByLang((prev) => ({
                 ...prev,
@@ -570,6 +625,7 @@ export const StudentQuestionEditorPage: React.FC<{
               lineNumbersMinChars: 3,
               scrollBeyondLastLine: false,
               automaticLayout: true,
+              contextmenu: false,
               padding: { top: 10, bottom: 10 },
             }}
           />
