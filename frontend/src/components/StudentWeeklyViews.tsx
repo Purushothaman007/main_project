@@ -1,4 +1,5 @@
 import Editor from '@monaco-editor/react';
+import { Code2, Play, Save, Terminal, X } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   executeCodeApi,
@@ -11,23 +12,15 @@ import {
 import {
   ExecutionResponse,
   StudentQuestionDetail,
+  StudentSubmissionItem,
   StudentWeekDetail,
   StudentWeekSummary,
   SupportedLanguage,
 } from '../types/weeklyLab';
+import { AIHintChatbot } from './AIHintChatbot';
+import { QuestionDescriptionPanel } from './QuestionDescriptionPanel';
 
 const formatWeekNum = (num: number): string => String(num).padStart(2, '0');
-
-const formatDateTime = (isoString: string): string => {
-  const date = new Date(isoString);
-  if (Number.isNaN(date.getTime())) return isoString;
-  return date.toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-};
 
 const STARTER_CODE: Record<SupportedLanguage, string> = {
   python: '# Write your Python solution here\n',
@@ -416,310 +409,253 @@ export const StudentQuestionEditorPage: React.FC<{
     }
   };
 
-  return (
-    <section className="portal-section">
-      {isLoading ? (
-        <p className="loading-text">Loading question...</p>
-      ) : error ? (
-        <>
+  const handleLoadSubmission = (sub: StudentSubmissionItem) => {
+    const lang = sub.language as SupportedLanguage;
+    if (lang === 'python' || lang === 'java' || lang === 'cpp') {
+      setLanguage(lang);
+      setCodeByLang((prev) => ({
+        ...prev,
+        [lang]: sub.source_code,
+      }));
+    }
+  };
+
+  if (isLoading) {
+    return (
+      <div className="ws-state-shell">
+        <p className="loading-text">Loading question workspace...</p>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="ws-state-shell">
+        <div className="ws-state-card">
           <div className="detail-top-bar">
             <button
               type="button"
               className="link-button"
-              onClick={() => onNavigate(`/student/labs/${labId}/weeks/${weekId}`)}
+              onClick={() =>
+                onNavigate(`/student/labs/${labId}/weeks/${weekId}`)
+              }
             >
               &larr; Back to Week
             </button>
           </div>
-          <div className="alert alert-error" role="alert">
+          <div className="alert alert-error" role="alert" style={{ marginBottom: 0 }}>
             {error}
           </div>
-        </>
-      ) : question ? (
-        <div className="section-stack">
-          <div className="editor-top-bar">
+        </div>
+      </div>
+    );
+  }
+
+  if (!question) {
+    return (
+      <div className="ws-state-shell">
+        <div className="ws-state-card">
+          <p className="muted-text">Question not found.</p>
+          <button
+            type="button"
+            className="link-button"
+            style={{ marginTop: '8px' }}
+            onClick={() => onNavigate(`/student/labs/${labId}/weeks/${weekId}`)}
+          >
+            &larr; Back to Week
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="ws-grid">
+      {/* Left Panel — Question Description */}
+      <QuestionDescriptionPanel
+        key={question.id}
+        question={question}
+        onBackToWeek={() =>
+          onNavigate(`/student/labs/${labId}/weeks/${weekId}`)
+        }
+        onNavigateQuestion={(nextId) =>
+          onNavigate(
+            `/student/labs/${labId}/weeks/${weekId}/questions/${nextId}`
+          )
+        }
+        onLoadSubmission={handleLoadSubmission}
+        onUseSampleInput={(sampleInput) => setStdin(sampleInput)}
+      />
+
+      {/* Center Panel — Code Editor */}
+      <section className="ws-panel ws-panel-center" aria-label="Code editor">
+        <div className="ws-panel-header ws-editor-toolbar">
+          <div className="ws-editor-toolbar-left">
+            <span className="ws-panel-title-inline">
+              <Code2 size={14} aria-hidden="true" />
+              <span>Code Editor</span>
+            </span>
+            <select
+              aria-label="Programming language"
+              value={language}
+              onChange={(e) =>
+                setLanguage(e.target.value as SupportedLanguage)
+              }
+              className="lang-select ws-lang-select"
+            >
+              <option value="python">Python 3.11</option>
+              <option value="java">Java 17</option>
+              <option value="cpp">C++ (GCC)</option>
+            </select>
+          </div>
+
+          <div className="ws-editor-toolbar-actions">
             <button
               type="button"
-              className="link-button"
-              onClick={() => onNavigate(`/student/labs/${labId}/weeks/${weekId}`)}
+              className="btn btn-secondary btn-sm ws-action-btn"
+              disabled={isRunning || isSaving}
+              onClick={handleRunCode}
             >
-              &larr; Week {formatWeekNum(question.week_number)} &middot;{' '}
-              {question.week_title}
+              <Play size={13} aria-hidden="true" />
+              <span>{isRunning ? 'Running...' : 'Run Code'}</span>
             </button>
-            <span className="muted-text">
-              Question {question.question_index} of {question.total_questions}
+            <button
+              type="button"
+              className="btn btn-primary btn-sm ws-action-btn"
+              disabled={isRunning || isSaving}
+              onClick={handleSaveSubmission}
+            >
+              <Save size={13} aria-hidden="true" />
+              <span>{isSaving ? 'Saving...' : 'Save Submission'}</span>
+            </button>
+          </div>
+        </div>
+
+        {(saveMessage || saveError) && (
+          <div
+            className={`ws-feedback-banner ${
+              saveError ? 'is-error' : 'is-success'
+            }`}
+            role={saveError ? 'alert' : 'status'}
+          >
+            <span>{saveError ?? saveMessage}</span>
+            <button
+              type="button"
+              className="ws-banner-close"
+              aria-label="Dismiss notification"
+              onClick={() => {
+                setSaveMessage(null);
+                setSaveError(null);
+              }}
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
+
+        <div className="ws-monaco-container">
+          <Editor
+            height="100%"
+            language={language}
+            value={currentCode}
+            onChange={(val) =>
+              setCodeByLang((prev) => ({
+                ...prev,
+                [language]: val ?? '',
+              }))
+            }
+            options={{
+              minimap: { enabled: false },
+              fontSize: 13,
+              lineNumbersMinChars: 3,
+              scrollBeyondLastLine: false,
+              automaticLayout: true,
+              padding: { top: 10, bottom: 10 },
+            }}
+          />
+        </div>
+
+        {/* Program Input (stdin) */}
+        <div className="ws-io-stdin">
+          <div className="ws-io-header">
+            <label htmlFor="custom-stdin" className="ws-io-label">
+              Program Input (stdin)
+            </label>
+          </div>
+          <textarea
+            id="custom-stdin"
+            className="ws-stdin-textarea"
+            rows={2}
+            value={stdin}
+            onChange={(e) => setStdin(e.target.value)}
+            placeholder="Enter stdin for Run Code..."
+          />
+        </div>
+
+        {/* Output panel */}
+        <div className="ws-io-output">
+          <div className="ws-io-header">
+            <span className="ws-io-label-inline">
+              <Terminal size={13} aria-hidden="true" />
+              <span>Output</span>
             </span>
+            {execResult && (
+              <span
+                className={`status-pill ws-status-pill-compact ${
+                  execResult.success
+                    ? 'status-pill-published'
+                    : 'status-pill-error'
+                }`}
+              >
+                {execResult.status} ({execResult.execution_time_ms} ms)
+              </span>
+            )}
           </div>
 
-          <div className="problem-block">
-            <div className="lab-detail-header">
-              <h1>{question.title.toUpperCase()}</h1>
-              <span className="join-code-badge">{question.points} pts</span>
-            </div>
-            <p className="pre-wrap-text problem-statement">
-              {question.problem_statement}
-            </p>
-
-            {question.input_format && (
-              <div className="problem-meta-block">
-                <strong>Input format</strong>
-                <p className="pre-wrap-text">{question.input_format}</p>
+          <div className="ws-panel-scroll ws-output-body">
+            {isRunning ? (
+              <p className="loading-text">Running code...</p>
+            ) : runError ? (
+              <div className="alert alert-error ws-output-alert" role="alert">
+                {runError}
               </div>
-            )}
-
-            {question.output_format && (
-              <div className="problem-meta-block">
-                <strong>Output format</strong>
-                <p className="pre-wrap-text">{question.output_format}</p>
-              </div>
-            )}
-
-            {question.constraints_text && (
-              <div className="problem-meta-block">
-                <strong>Constraints</strong>
-                <p className="pre-wrap-text">{question.constraints_text}</p>
-              </div>
-            )}
-
-            {question.sample_test_cases.length > 0 && (
-              <div className="sample-cases-grid">
-                {question.sample_test_cases.map((tc, idx) => (
-                  <div key={tc.id} className="sample-case-pair">
-                    <div>
-                      <span className="sample-label">
-                        Sample input{question.sample_test_cases.length > 1 ? ` ${idx + 1}` : ''}
-                      </span>
-                      <pre className="code-block">{tc.input_data || '(empty)'}</pre>
-                    </div>
-                    <div>
-                      <span className="sample-label">
-                        Sample output{question.sample_test_cases.length > 1 ? ` ${idx + 1}` : ''}
-                      </span>
-                      <pre className="code-block">{tc.expected_output}</pre>
-                    </div>
+            ) : execResult ? (
+              <div className="ws-output-stack">
+                {execResult.stdout && (
+                  <div>
+                    <span className="ws-sample-label">stdout</span>
+                    <pre className="ws-code-block">{execResult.stdout}</pre>
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="ide-split">
-            <div className="ide-pane">
-              <div className="ide-pane-header">
-                <span>Code Editor</span>
-                <select
-                  aria-label="Programming language"
-                  value={language}
-                  onChange={(e) =>
-                    setLanguage(e.target.value as SupportedLanguage)
-                  }
-                  className="lang-select"
-                >
-                  <option value="python">Python 3.11</option>
-                  <option value="java">Java 17</option>
-                  <option value="cpp">C++ (GCC)</option>
-                </select>
-              </div>
-
-              <div className="monaco-wrap">
-                <Editor
-                  height="320px"
-                  language={language}
-                  value={currentCode}
-                  onChange={(val) =>
-                    setCodeByLang((prev) => ({
-                      ...prev,
-                      [language]: val ?? '',
-                    }))
-                  }
-                  options={{
-                    minimap: { enabled: false },
-                    fontSize: 13,
-                    scrollBeyondLastLine: false,
-                    automaticLayout: true,
-                  }}
-                />
-              </div>
-
-              <div className="stdin-box">
-                <label htmlFor="custom-stdin">Program Input (stdin)</label>
-                <textarea
-                  id="custom-stdin"
-                  rows={2}
-                  value={stdin}
-                  onChange={(e) => setStdin(e.target.value)}
-                  placeholder="Enter stdin for Run Code..."
-                />
-              </div>
-            </div>
-
-            <div className="ide-pane">
-              <div className="ide-pane-header">
-                <span>Output</span>
-                {execResult && (
-                  <span
-                    className={`status-pill ${
-                      execResult.success
-                        ? 'status-pill-published'
-                        : 'status-pill-error'
-                    }`}
-                  >
-                    {execResult.status} ({execResult.execution_time_ms} ms)
-                  </span>
                 )}
-              </div>
-
-              <div className="output-pane-body">
-                {isRunning ? (
-                  <p className="loading-text">Running code...</p>
-                ) : runError ? (
-                  <div className="alert alert-error" role="alert">
-                    {runError}
+                {execResult.stderr && (
+                  <div>
+                    <span className="ws-sample-label">stderr</span>
+                    <pre className="ws-code-block code-block-error">
+                      {execResult.stderr}
+                    </pre>
                   </div>
-                ) : execResult ? (
-                  <div className="section-stack" style={{ gap: '12px' }}>
-                    {execResult.stdout && (
-                      <div>
-                        <span className="sample-label">stdout</span>
-                        <pre className="code-block">{execResult.stdout}</pre>
-                      </div>
-                    )}
-                    {execResult.stderr && (
-                      <div>
-                        <span className="sample-label">stderr</span>
-                        <pre className="code-block code-block-error">
-                          {execResult.stderr}
-                        </pre>
-                      </div>
-                    )}
-                    {!execResult.stdout && !execResult.stderr && (
-                      <p className="muted-text">
-                        Program exited with code {execResult.exit_code} and no output.
-                      </p>
-                    )}
-                  </div>
-                ) : (
-                  <p className="muted-text">
-                    Run output and execution results appear here.
+                )}
+                {!execResult.stdout && !execResult.stderr && (
+                  <p className="muted-text ws-empty-inline">
+                    Program exited with code {execResult.exit_code} and no output.
                   </p>
                 )}
               </div>
-            </div>
+            ) : (
+              <p className="muted-text ws-empty-inline">
+                Run output and execution results appear here.
+              </p>
+            )}
           </div>
-
-          {saveMessage && (
-            <div className="alert alert-success" role="status">
-              {saveMessage}
-            </div>
-          )}
-          {saveError && (
-            <div className="alert alert-error" role="alert">
-              {saveError}
-            </div>
-          )}
-
-          <div className="form-actions-between" style={{ flexWrap: 'wrap' }}>
-            <div className="form-actions">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                disabled={isRunning || isSaving}
-                onClick={handleRunCode}
-              >
-                {isRunning ? 'Running...' : 'Run Code'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={isRunning || isSaving}
-                onClick={handleSaveSubmission}
-              >
-                {isSaving ? 'Saving...' : 'Save Submission'}
-              </button>
-            </div>
-
-            <div className="form-actions">
-              {question.prev_question_id !== null && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() =>
-                    onNavigate(
-                      `/student/labs/${labId}/weeks/${weekId}/questions/${question.prev_question_id}`
-                    )
-                  }
-                >
-                  &larr; Previous
-                </button>
-              )}
-              {question.next_question_id !== null && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() =>
-                    onNavigate(
-                      `/student/labs/${labId}/weeks/${weekId}/questions/${question.next_question_id}`
-                    )
-                  }
-                >
-                  Next Question &rarr;
-                </button>
-              )}
-            </div>
-          </div>
-
-          {question.submissions.length > 0 && (
-            <div className="subsection">
-              <h2 className="subsection-title">
-                Your Submissions ({question.submissions.length})
-              </h2>
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Submitted</th>
-                      <th>Language</th>
-                      <th>Status</th>
-                      <th>Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {question.submissions.map((sub) => (
-                      <tr key={sub.id}>
-                        <td>{formatDateTime(sub.submitted_at)}</td>
-                        <td>{sub.language}</td>
-                        <td>{sub.status}</td>
-                        <td>
-                          <button
-                            type="button"
-                            className="link-button"
-                            onClick={() => {
-                              const lang = sub.language as SupportedLanguage;
-                              if (
-                                lang === 'python' ||
-                                lang === 'java' ||
-                                lang === 'cpp'
-                              ) {
-                                setLanguage(lang);
-                                setCodeByLang((prev) => ({
-                                  ...prev,
-                                  [lang]: sub.source_code,
-                                }));
-                              }
-                            }}
-                          >
-                            Load in editor
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
         </div>
-      ) : null}
-    </section>
+      </section>
+
+      {/* Right Panel — AI Hint Chatbot */}
+      <AIHintChatbot
+        questionId={question.id}
+        questionTitle={question.title}
+        language={language}
+      />
+    </div>
   );
 };

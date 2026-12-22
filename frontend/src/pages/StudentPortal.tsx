@@ -152,6 +152,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       user={user}
       onLogout={onLogout}
       navItems={navItems}
+      variant={questionMatch ? 'workspace' : 'default'}
     >
       {questionMatch ? (
         <StudentQuestionEditorPage
