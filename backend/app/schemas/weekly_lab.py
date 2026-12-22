@@ -220,6 +220,31 @@ class StudentSubmissionItem(BaseModel):
     submitted_at: datetime
 
 
+class StudentDraftItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    question_id: int
+    language: str
+    source_code: str
+    updated_at: datetime
+
+
+class SaveDraftRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    language: str = Field(..., min_length=1, max_length=30)
+    source_code: str = Field(default="", max_length=100000)
+
+    @field_validator("language")
+    @classmethod
+    def clean_language(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if cleaned not in {"python", "java", "cpp"}:
+            raise ValueError("Unsupported language. Choose python, java, or cpp.")
+        return cleaned
+
+
 class StudentQuestionDetailResponse(BaseModel):
     id: int
     week_id: int
@@ -242,6 +267,7 @@ class StudentQuestionDetailResponse(BaseModel):
     next_question_id: int | None
     sample_test_cases: list[StudentSampleTestCase]
     submissions: list[StudentSubmissionItem]
+    drafts: list[StudentDraftItem] = Field(default_factory=list)
 
 
 class CreateSubmissionRequest(BaseModel):
@@ -273,4 +299,6 @@ class CreateSubmissionRequest(BaseModel):
         cleaned = value.strip().lower()
         if not cleaned:
             return "saved"
+        if cleaned == "draft":
+            raise ValueError("Submission status cannot be 'draft'.")
         return cleaned[:20]

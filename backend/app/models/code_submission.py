@@ -1,7 +1,18 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -12,7 +23,18 @@ class CodeSubmission(Base):
     """ORM mapping for the existing public.code_submissions table."""
 
     __tablename__ = "code_submissions"
-    __table_args__ = {"schema": "public"}
+    __table_args__ = (
+        Index(
+            "uq_code_submissions_active_draft",
+            "student_id",
+            "question_id",
+            "language",
+            unique=True,
+            postgresql_where=text("status = 'draft'"),
+            sqlite_where=text("status = 'draft'"),
+        ),
+        {"schema": "public"},
+    )
 
     id: Mapped[int] = mapped_column(
         BigInteger().with_variant(Integer, "sqlite"),

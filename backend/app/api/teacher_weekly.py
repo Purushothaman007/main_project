@@ -513,7 +513,10 @@ def list_week_submissions(
         select(CodeSubmission, LabQuestion.title, User.name, User.email)
         .join(LabQuestion, LabQuestion.id == CodeSubmission.question_id)
         .join(User, User.id == CodeSubmission.student_id)
-        .where(LabQuestion.week_id == week.id)
+        .where(
+            LabQuestion.week_id == week.id,
+            CodeSubmission.status != "draft",
+        )
     )
     if question_id is not None:
         stmt = stmt.where(CodeSubmission.question_id == question_id)

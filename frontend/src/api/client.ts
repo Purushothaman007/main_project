@@ -13,6 +13,8 @@ import {
   ExecutionRequest,
   ExecutionResponse,
   QuestionUpsertRequest,
+  SaveDraftRequest,
+  StudentDraftItem,
   StudentQuestionDetail,
   StudentSubmissionItem,
   StudentWeekDetail,
@@ -273,6 +275,61 @@ export const getStudentQuestionDetailApi = async (
     `/api/student/labs/${labId}/weeks/${weekId}/questions/${questionId}`
   );
   return response.data;
+};
+
+export const saveStudentDraftApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number,
+  payload: SaveDraftRequest
+): Promise<StudentDraftItem> => {
+  const response = await api.put<StudentDraftItem>(
+    `/api/student/labs/${labId}/weeks/${weekId}/questions/${questionId}/draft`,
+    payload
+  );
+  return response.data;
+};
+
+/**
+ * Best-effort draft save using fetch(..., { keepalive: true }) so pending edits
+ * can survive page refresh, tab close, or component unmount.
+ */
+export const saveStudentDraftKeepalive = (
+  labId: number,
+  weekId: number,
+  questionId: number,
+  payload: SaveDraftRequest
+): boolean => {
+  const token = getStoredToken();
+  if (!token || typeof fetch !== 'function') {
+    return false;
+  }
+
+  const body = JSON.stringify(payload);
+  // Browsers enforce a ~64 KB limit on keepalive request bodies.
+  if (body.length > 60000) {
+    return false;
+  }
+
+  try {
+    void fetch(
+      `/api/student/labs/${labId}/weeks/${weekId}/questions/${questionId}/draft`,
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body,
+        keepalive: true,
+      }
+    ).catch(() => {
+      // Best-effort unload flush; errors cannot be surfaced after page close.
+    });
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 export const saveStudentSubmissionApi = async (

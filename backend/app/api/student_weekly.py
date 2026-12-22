@@ -1,5 +1,8 @@
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -13,6 +16,8 @@ from app.models.question_test_case import QuestionTestCase
 from app.models.user import User
 from app.schemas.weekly_lab import (
     CreateSubmissionRequest,
+    SaveDraftRequest,
+    StudentDraftItem,
     StudentQuestionDetailResponse,
     StudentQuestionListItem,
     StudentSampleTestCase,
@@ -132,7 +137,10 @@ def get_student_week_detail(
             CodeSubmission.question_id,
             func.count(CodeSubmission.id).label("submission_count"),
         )
-        .where(CodeSubmission.student_id == current_student.id)
+        .where(
+            CodeSubmission.student_id == current_student.id,
+            CodeSubmission.status != "draft",
+        )
         .group_by(CodeSubmission.question_id)
         .subquery()
     )
@@ -210,6 +218,17 @@ def get_student_question_detail(
         .where(
             CodeSubmission.question_id == question.id,
             CodeSubmission.student_id == current_student.id,
+            CodeSubmission.status != "draft",
+        )
+        .order_by(CodeSubmission.submitted_at.desc(), CodeSubmission.id.desc())
+    ).scalars().all()
+
+    drafts = db.execute(
+        select(CodeSubmission)
+        .where(
+            CodeSubmission.question_id == question.id,
+            CodeSubmission.student_id == current_student.id,
+            CodeSubmission.status == "draft",
         )
         .order_by(CodeSubmission.submitted_at.desc(), CodeSubmission.id.desc())
     ).scalars().all()
@@ -240,6 +259,84 @@ def get_student_question_detail(
         submissions=[
             StudentSubmissionItem.model_validate(sub) for sub in submissions
         ],
+        drafts=[
+            StudentDraftItem(
+                id=draft.id,
+                question_id=draft.question_id,
+                language=draft.language,
+                source_code=draft.source_code,
+                updated_at=draft.submitted_at,
+            )
+            for draft in drafts
+        ],
+    )
+
+
+@router.put(
+    "/labs/{lab_id}/weeks/{week_id}/questions/{question_id}/draft",
+    response_model=StudentDraftItem,
+)
+def save_student_draft(
+    lab_id: int,
+    week_id: int,
+    question_id: int,
+    payload: SaveDraftRequest,
+    db: Session = Depends(get_db),
+    current_student: User = Depends(require_student),
+):
+    """Upsert the authenticated student's active draft without marking it submitted."""
+    _, _, question = _get_published_question(
+        db, lab_id, week_id, question_id, current_student.id
+    )
+
+    now = datetime.now(timezone.utc)
+    draft_stmt = select(CodeSubmission).where(
+        CodeSubmission.question_id == question.id,
+        CodeSubmission.student_id == current_student.id,
+        CodeSubmission.language == payload.language,
+        CodeSubmission.status == "draft",
+    )
+    draft = db.execute(draft_stmt).scalar_one_or_none()
+
+    if draft is not None:
+        draft.source_code = payload.source_code
+        draft.submitted_at = now
+        draft.execution_result = None
+        db.commit()
+        db.refresh(draft)
+    else:
+        draft = CodeSubmission(
+            question_id=question.id,
+            student_id=current_student.id,
+            language=payload.language,
+            source_code=payload.source_code,
+            status="draft",
+            execution_result=None,
+            submitted_at=now,
+        )
+        db.add(draft)
+        try:
+            db.commit()
+            db.refresh(draft)
+        except IntegrityError:
+            # Handle concurrent first-draft inserts for the same (student, question, language).
+            db.rollback()
+            draft = db.execute(draft_stmt).scalar_one_or_none()
+            if draft is None:
+                # Not a unique-draft conflict (e.g., schema constraint violation) — surface the real error.
+                raise
+            draft.source_code = payload.source_code
+            draft.submitted_at = now
+            draft.execution_result = None
+            db.commit()
+            db.refresh(draft)
+
+    return StudentDraftItem(
+        id=draft.id,
+        question_id=draft.question_id,
+        language=draft.language,
+        source_code=draft.source_code,
+        updated_at=draft.submitted_at,
     )
 
 
@@ -260,6 +357,7 @@ def save_student_submission(
         db, lab_id, week_id, question_id, current_student.id
     )
 
+    now = datetime.now(timezone.utc)
     submission = CodeSubmission(
         question_id=question.id,
         student_id=current_student.id,
@@ -267,8 +365,18 @@ def save_student_submission(
         source_code=payload.source_code,
         status=payload.status,
         execution_result=payload.execution_result,
+        submitted_at=now,
     )
     db.add(submission)
+    # Remove the now-superseded draft for this same language so refreshing shows the submission.
+    db.execute(
+        delete(CodeSubmission).where(
+            CodeSubmission.question_id == question.id,
+            CodeSubmission.student_id == current_student.id,
+            CodeSubmission.language == payload.language,
+            CodeSubmission.status == "draft",
+        )
+    )
     db.commit()
     db.refresh(submission)
     return StudentSubmissionItem.model_validate(submission)

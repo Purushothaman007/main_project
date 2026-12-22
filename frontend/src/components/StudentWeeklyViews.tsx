@@ -1,12 +1,23 @@
 import Editor, { OnMount } from '@monaco-editor/react';
-import { Code2, Play, Save, Terminal, X } from 'lucide-react';
-import React, { useCallback, useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Code2,
+  Loader2,
+  Play,
+  Save,
+  Terminal,
+  X,
+} from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   executeCodeApi,
   extractApiError,
   getStudentLabWeeksApi,
   getStudentQuestionDetailApi,
   getStudentWeekDetailApi,
+  saveStudentDraftApi,
+  saveStudentDraftKeepalive,
   saveStudentSubmissionApi,
 } from '../api/client';
 import {
@@ -19,6 +30,39 @@ import {
 } from '../types/weeklyLab';
 import { AIHintChatbot } from './AIHintChatbot';
 import { QuestionDescriptionPanel } from './QuestionDescriptionPanel';
+
+const AUTOSAVE_DEBOUNCE_MS = 5000;
+const SUPPORTED_LANGUAGES: SupportedLanguage[] = ['python', 'java', 'cpp'];
+
+type DraftSaveStatus = 'idle' | 'unsaved' | 'saving' | 'saved' | 'error';
+
+interface QueuedDraftSave {
+  labId: number;
+  weekId: number;
+  questionId: number;
+  language: SupportedLanguage;
+  sourceCode: string;
+}
+
+const isSupportedLanguage = (lang: string): lang is SupportedLanguage =>
+  lang === 'python' || lang === 'java' || lang === 'cpp';
+
+const buildDraftKey = (
+  labId: number,
+  weekId: number,
+  questionId: number,
+  language: SupportedLanguage
+): string => `${labId}:${weekId}:${questionId}:${language}`;
+
+const formatSavedTime = (isoString: string): string => {
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString(undefined, {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+};
 
 const formatWeekNum = (num: number): string => String(num).padStart(2, '0');
 
@@ -362,15 +406,255 @@ export const StudentQuestionEditorPage: React.FC<{
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
+  // Draft autosave status & race-free refs
+  const [draftStatus, setDraftStatus] = useState<DraftSaveStatus>('idle');
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+
+  const isInitializedRef = useRef(false);
+  const loadRequestIdRef = useRef(0);
+  const currentContextRef = useRef({ labId, weekId, questionId });
+  const languageRef = useRef<SupportedLanguage>('python');
+  const codeByLangRef = useRef<Record<SupportedLanguage, string>>({
+    ...STARTER_CODE,
+  });
+  const lastPersistedCodeRef = useRef<Record<SupportedLanguage, string>>({
+    ...STARTER_CODE,
+  });
+  const dirtyByLangRef = useRef<Record<SupportedLanguage, boolean>>({
+    python: false,
+    java: false,
+    cpp: false,
+  });
+  const debounceTimerRef = useRef<number | null>(null);
+  const inFlightPromisesRef = useRef<Map<string, Promise<void>>>(new Map());
+  const queuedDraftsRef = useRef<Map<string, QueuedDraftSave>>(new Map());
+  const generationRef = useRef<Map<string, number>>(new Map());
+  const keepaliveSentRef = useRef<Map<string, string>>(new Map());
+
+  const clearDebounceTimer = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  }, []);
+
+  const getGeneration = (key: string): number => generationRef.current.get(key) ?? 0;
+
+  const bumpGeneration = (key: string): number => {
+    const next = getGeneration(key) + 1;
+    generationRef.current.set(key, next);
+    return next;
+  };
+
+  /**
+   * Serializes draft save requests per (lab, week, question, language) so an
+   * older request can never arrive at the server and overwrite newer code.
+   */
+  const enqueueDraftSave = useCallback((snapshot: QueuedDraftSave) => {
+    const key = buildDraftKey(
+      snapshot.labId,
+      snapshot.weekId,
+      snapshot.questionId,
+      snapshot.language
+    );
+
+    const isSameContext =
+      currentContextRef.current.labId === snapshot.labId &&
+      currentContextRef.current.weekId === snapshot.weekId &&
+      currentContextRef.current.questionId === snapshot.questionId;
+
+    // Skip duplicate save if nothing changed from the last persisted snapshot.
+    if (
+      isSameContext &&
+      snapshot.sourceCode === lastPersistedCodeRef.current[snapshot.language] &&
+      !dirtyByLangRef.current[snapshot.language]
+    ) {
+      return;
+    }
+
+    // If a save is already running for this key, overwrite any older queued snapshot.
+    if (inFlightPromisesRef.current.has(key)) {
+      queuedDraftsRef.current.set(key, snapshot);
+      return;
+    }
+
+    const startGeneration = getGeneration(key);
+
+    if (isSameContext) {
+      setDraftStatus('saving');
+      setDraftError(null);
+    }
+
+    const runLoop = async () => {
+      let next: QueuedDraftSave | undefined = snapshot;
+      let lastAttemptedCode: string | null = null;
+
+      while (next) {
+        if (getGeneration(key) !== startGeneration) {
+          break;
+        }
+        if (lastAttemptedCode !== null && next.sourceCode === lastAttemptedCode) {
+          next = queuedDraftsRef.current.get(key);
+          queuedDraftsRef.current.delete(key);
+          continue;
+        }
+
+        const currentAttempt = next;
+        lastAttemptedCode = currentAttempt.sourceCode;
+
+        try {
+          const saved = await saveStudentDraftApi(
+            currentAttempt.labId,
+            currentAttempt.weekId,
+            currentAttempt.questionId,
+            {
+              language: currentAttempt.language,
+              source_code: currentAttempt.sourceCode,
+            }
+          );
+
+          const stillCurrentQuestion =
+            currentContextRef.current.labId === currentAttempt.labId &&
+            currentContextRef.current.weekId === currentAttempt.weekId &&
+            currentContextRef.current.questionId === currentAttempt.questionId;
+
+          if (stillCurrentQuestion && getGeneration(key) === startGeneration) {
+            lastPersistedCodeRef.current[currentAttempt.language] =
+              saved.source_code;
+            keepaliveSentRef.current.delete(key);
+
+            const hasNewerLocalEdit =
+              codeByLangRef.current[currentAttempt.language] !==
+              saved.source_code;
+            dirtyByLangRef.current[currentAttempt.language] = hasNewerLocalEdit;
+
+            setQuestion((prev) => {
+              if (!prev || prev.id !== currentAttempt.questionId) return prev;
+              const filtered = (prev.drafts ?? []).filter(
+                (d) => d.language !== saved.language
+              );
+              return {
+                ...prev,
+                drafts: [saved, ...filtered],
+              };
+            });
+
+            const hasQueued = queuedDraftsRef.current.has(key);
+            if (!hasQueued && !hasNewerLocalEdit) {
+              setLastSavedAt(saved.updated_at);
+              setDraftError(null);
+              setDraftStatus('saved');
+            } else if (!hasQueued && hasNewerLocalEdit) {
+              setDraftStatus('unsaved');
+            }
+          }
+        } catch (err) {
+          const stillCurrentQuestion =
+            currentContextRef.current.labId === currentAttempt.labId &&
+            currentContextRef.current.weekId === currentAttempt.weekId &&
+            currentContextRef.current.questionId === currentAttempt.questionId;
+
+          if (stillCurrentQuestion && getGeneration(key) === startGeneration) {
+            dirtyByLangRef.current[currentAttempt.language] = true;
+            setDraftError(extractApiError(err, 'Could not save draft.'));
+            setDraftStatus('error');
+          }
+          // Preserve queued state on failure without tight retry loops.
+          break;
+        }
+
+        const pending = queuedDraftsRef.current.get(key);
+        queuedDraftsRef.current.delete(key);
+        next = pending;
+      }
+    };
+
+    const promise = runLoop().finally(() => {
+      inFlightPromisesRef.current.delete(key);
+    });
+    inFlightPromisesRef.current.set(key, promise);
+  }, []);
+
+  /**
+   * Flushes all dirty languages for the current question using keepalive fetch.
+   * Returns true if every dirty draft fits inside keepalive limits (or none dirty).
+   */
+  const flushDirtyDraftsKeepalive = useCallback((): boolean => {
+    clearDebounceTimer();
+    if (!isInitializedRef.current) return true;
+
+    const ctx = currentContextRef.current;
+    let allQueued = true;
+
+    for (const lang of SUPPORTED_LANGUAGES) {
+      if (!dirtyByLangRef.current[lang]) continue;
+      const code = codeByLangRef.current[lang];
+      if (code === lastPersistedCodeRef.current[lang]) {
+        dirtyByLangRef.current[lang] = false;
+        continue;
+      }
+
+      const key = buildDraftKey(ctx.labId, ctx.weekId, ctx.questionId, lang);
+      if (keepaliveSentRef.current.get(key) === code) {
+        continue;
+      }
+
+      const sent = saveStudentDraftKeepalive(ctx.labId, ctx.weekId, ctx.questionId, {
+        language: lang,
+        source_code: code,
+      });
+      if (sent) {
+        keepaliveSentRef.current.set(key, code);
+      } else {
+        allQueued = false;
+      }
+    }
+
+    return allQueued;
+  }, [clearDebounceTimer]);
+
+  const scheduleAutosave = useCallback(
+    (lang: SupportedLanguage, code: string) => {
+      clearDebounceTimer();
+      const ctx = currentContextRef.current;
+      debounceTimerRef.current = window.setTimeout(() => {
+        debounceTimerRef.current = null;
+        if (!isInitializedRef.current) return;
+        if (!dirtyByLangRef.current[lang]) return;
+        enqueueDraftSave({
+          labId: ctx.labId,
+          weekId: ctx.weekId,
+          questionId: ctx.questionId,
+          language: lang,
+          sourceCode: code,
+        });
+      }, AUTOSAVE_DEBOUNCE_MS);
+    },
+    [clearDebounceTimer, enqueueDraftSave]
+  );
+
   const loadQuestion = useCallback(async () => {
+    const requestId = ++loadRequestIdRef.current;
+    isInitializedRef.current = false;
+    clearDebounceTimer();
+    currentContextRef.current = { labId, weekId, questionId };
+
     setIsLoading(true);
     setError(null);
     setExecResult(null);
     setRunError(null);
     setSaveMessage(null);
     setSaveError(null);
+    setDraftStatus('idle');
+    setDraftError(null);
+    setLastSavedAt(null);
+
     try {
       const data = await getStudentQuestionDetailApi(labId, weekId, questionId);
+      // Ignore stale responses if the student navigated to another question.
+      if (requestId !== loadRequestIdRef.current) return;
+
       setQuestion(data);
 
       // Pre-fill stdin with the first sample test case if present
@@ -382,29 +666,217 @@ export const StudentQuestionEditorPage: React.FC<{
         setStdin('');
       }
 
-      // Reset starter code, or load latest submission for this question
-      const nextCodeByLang = { ...STARTER_CODE };
-      if (data.submissions.length > 0) {
-        const latest = data.submissions[0];
-        const lang = latest.language as SupportedLanguage;
-        if (lang === 'python' || lang === 'java' || lang === 'cpp') {
-          setLanguage(lang);
-          nextCodeByLang[lang] = latest.source_code;
+      // Restore priority: latest draft > latest final submission > starter code.
+      const nextCodeByLang: Record<SupportedLanguage, string> = {
+        ...STARTER_CODE,
+      };
+      const nextPersisted: Record<SupportedLanguage, string> = {
+        ...STARTER_CODE,
+      };
+      const submissionTimeByLang: Partial<Record<SupportedLanguage, number>> = {};
+
+      let latestSubmissionLang: SupportedLanguage | null = null;
+      let latestSubmissionTime = -Infinity;
+
+      for (const sub of data.submissions) {
+        if (!isSupportedLanguage(sub.language)) continue;
+        if (submissionTimeByLang[sub.language] !== undefined) continue;
+        const ts = new Date(sub.submitted_at).getTime();
+        const safeTs = Number.isNaN(ts) ? 0 : ts;
+        submissionTimeByLang[sub.language] = safeTs;
+        nextCodeByLang[sub.language] = sub.source_code;
+        nextPersisted[sub.language] = sub.source_code;
+        if (safeTs > latestSubmissionTime) {
+          latestSubmissionTime = safeTs;
+          latestSubmissionLang = sub.language;
         }
       }
+
+      let latestDraftLang: SupportedLanguage | null = null;
+      let latestDraftTime = -Infinity;
+      let latestDraftUpdatedAt: string | null = null;
+      const seenDraftLangs = new Set<SupportedLanguage>();
+
+      for (const draft of data.drafts ?? []) {
+        if (!isSupportedLanguage(draft.language)) continue;
+        if (seenDraftLangs.has(draft.language)) continue;
+        seenDraftLangs.add(draft.language);
+
+        const ts = new Date(draft.updated_at).getTime();
+        const safeTs = Number.isNaN(ts) ? 0 : ts;
+        const subTs = submissionTimeByLang[draft.language];
+
+        if (subTs === undefined || safeTs >= subTs) {
+          nextCodeByLang[draft.language] = draft.source_code;
+          nextPersisted[draft.language] = draft.source_code;
+          if (safeTs > latestDraftTime) {
+            latestDraftTime = safeTs;
+            latestDraftLang = draft.language;
+            latestDraftUpdatedAt = draft.updated_at;
+          }
+        }
+      }
+
+      let initialLang: SupportedLanguage = 'python';
+      if (
+        latestDraftLang !== null &&
+        (latestSubmissionLang === null || latestDraftTime >= latestSubmissionTime)
+      ) {
+        initialLang = latestDraftLang;
+      } else if (latestSubmissionLang !== null) {
+        initialLang = latestSubmissionLang;
+      }
+
+      languageRef.current = initialLang;
+      codeByLangRef.current = nextCodeByLang;
+      lastPersistedCodeRef.current = nextPersisted;
+      dirtyByLangRef.current = { python: false, java: false, cpp: false };
+      keepaliveSentRef.current.clear();
+
+      setLanguage(initialLang);
       setCodeByLang(nextCodeByLang);
+
+      if (latestDraftUpdatedAt !== null) {
+        setLastSavedAt(latestDraftUpdatedAt);
+        setDraftStatus('saved');
+      } else {
+        setLastSavedAt(null);
+        setDraftStatus('idle');
+      }
+
+      isInitializedRef.current = true;
     } catch (err) {
+      if (requestId !== loadRequestIdRef.current) return;
       setError(extractApiError(err, 'Unable to load question.'));
     } finally {
-      setIsLoading(false);
+      if (requestId === loadRequestIdRef.current) {
+        setIsLoading(false);
+      }
     }
-  }, [labId, weekId, questionId]);
+  }, [labId, weekId, questionId, clearDebounceTimer]);
 
   useEffect(() => {
     loadQuestion();
-  }, [loadQuestion]);
+    return () => {
+      // Flush any unsaved changes when leaving this question or unmounting.
+      flushDirtyDraftsKeepalive();
+    };
+  }, [loadQuestion, flushDirtyDraftsKeepalive]);
+
+  // Best-effort draft flush on page refresh / tab close.
+  useEffect(() => {
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      const hasDirty = SUPPORTED_LANGUAGES.some(
+        (lang) => dirtyByLangRef.current[lang]
+      );
+      if (!hasDirty) return;
+
+      const flushed = flushDirtyDraftsKeepalive();
+      if (!flushed) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+
+    const handlePageHide = () => {
+      flushDirtyDraftsKeepalive();
+    };
+
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [flushDirtyDraftsKeepalive]);
 
   const currentCode = codeByLang[language];
+
+  const handleCodeChange = useCallback(
+    (val: string | undefined) => {
+      if (!isInitializedRef.current) return;
+      const nextCode = val ?? '';
+      const activeLang = languageRef.current;
+
+      // Ignore no-op onChange events fired by Monaco on mount or language switch.
+      if (nextCode === codeByLangRef.current[activeLang]) return;
+
+      codeByLangRef.current = {
+        ...codeByLangRef.current,
+        [activeLang]: nextCode,
+      };
+      setCodeByLang(codeByLangRef.current);
+
+      const ctx = currentContextRef.current;
+      const key = buildDraftKey(ctx.labId, ctx.weekId, ctx.questionId, activeLang);
+      keepaliveSentRef.current.delete(key);
+
+      if (nextCode === lastPersistedCodeRef.current[activeLang]) {
+        dirtyByLangRef.current[activeLang] = false;
+        clearDebounceTimer();
+        if (!inFlightPromisesRef.current.has(key)) {
+          setDraftError(null);
+          setDraftStatus(lastSavedAt ? 'saved' : 'idle');
+        }
+        return;
+      }
+
+      dirtyByLangRef.current[activeLang] = true;
+      setDraftError(null);
+      if (!inFlightPromisesRef.current.has(key)) {
+        setDraftStatus('unsaved');
+      }
+      scheduleAutosave(activeLang, nextCode);
+    },
+    [clearDebounceTimer, lastSavedAt, scheduleAutosave]
+  );
+
+  const handleLanguageChange = (nextLang: SupportedLanguage) => {
+    const prevLang = languageRef.current;
+    if (nextLang === prevLang) return;
+
+    clearDebounceTimer();
+    if (isInitializedRef.current && dirtyByLangRef.current[prevLang]) {
+      const ctx = currentContextRef.current;
+      enqueueDraftSave({
+        labId: ctx.labId,
+        weekId: ctx.weekId,
+        questionId: ctx.questionId,
+        language: prevLang,
+        sourceCode: codeByLangRef.current[prevLang],
+      });
+    }
+
+    languageRef.current = nextLang;
+    setLanguage(nextLang);
+    setDraftError(null);
+    if (dirtyByLangRef.current[nextLang]) {
+      setDraftStatus('unsaved');
+    } else if (lastSavedAt) {
+      setDraftStatus('saved');
+    } else {
+      setDraftStatus('idle');
+    }
+  };
+
+  const handleNavigateWithFlush = (path: string) => {
+    flushDirtyDraftsKeepalive();
+    onNavigate(path);
+  };
+
+  const handleRetryDraftSave = () => {
+    const activeLang = languageRef.current;
+    if (!dirtyByLangRef.current[activeLang]) return;
+    clearDebounceTimer();
+    const ctx = currentContextRef.current;
+    enqueueDraftSave({
+      labId: ctx.labId,
+      weekId: ctx.weekId,
+      questionId: ctx.questionId,
+      language: activeLang,
+      sourceCode: codeByLangRef.current[activeLang],
+    });
+  };
 
   const handleRunCode = async () => {
     setRunError(null);
@@ -432,29 +904,57 @@ export const StudentQuestionEditorPage: React.FC<{
       return;
     }
 
+    const submitLang = language;
+    const submitCode = currentCode;
+    const key = buildDraftKey(labId, weekId, questionId, submitLang);
+
+    // Stop any pending autosave and invalidate older queued drafts for this language.
+    clearDebounceTimer();
+    queuedDraftsRef.current.delete(key);
+    bumpGeneration(key);
+
     setIsSaving(true);
     try {
+      // Wait for any in-flight draft PUT to settle so it cannot arrive after POST
+      // and resurrect a draft row that final submission deletes.
+      const pendingDraft = inFlightPromisesRef.current.get(key);
+      if (pendingDraft) {
+        await pendingDraft.catch(() => {});
+      }
+
       const submissionStatus = execResult
         ? execResult.success
           ? 'completed'
           : 'error'
         : 'saved';
       const saved = await saveStudentSubmissionApi(labId, weekId, questionId, {
-        language,
-        source_code: currentCode,
+        language: submitLang,
+        source_code: submitCode,
         status: submissionStatus,
         execution_result: execResult
           ? (execResult as unknown as Record<string, unknown>)
           : null,
       });
+
+      lastPersistedCodeRef.current[submitLang] = submitCode;
+      keepaliveSentRef.current.delete(key);
+      const hasNewerEdit = codeByLangRef.current[submitLang] !== submitCode;
+      dirtyByLangRef.current[submitLang] = hasNewerEdit;
+
       setQuestion((prev) =>
         prev
           ? {
               ...prev,
               submissions: [saved, ...prev.submissions],
+              drafts: (prev.drafts ?? []).filter(
+                (d) => d.language !== submitLang
+              ),
             }
           : prev
       );
+      setLastSavedAt(saved.submitted_at);
+      setDraftError(null);
+      setDraftStatus(hasNewerEdit ? 'unsaved' : 'saved');
       setSaveMessage('Submission saved successfully.');
     } catch (err) {
       setSaveError(extractApiError(err, 'Could not save submission.'));
@@ -464,13 +964,27 @@ export const StudentQuestionEditorPage: React.FC<{
   };
 
   const handleLoadSubmission = (sub: StudentSubmissionItem) => {
-    const lang = sub.language as SupportedLanguage;
-    if (lang === 'python' || lang === 'java' || lang === 'cpp') {
-      setLanguage(lang);
-      setCodeByLang((prev) => ({
-        ...prev,
-        [lang]: sub.source_code,
-      }));
+    const lang = sub.language;
+    if (!isSupportedLanguage(lang)) return;
+
+    clearDebounceTimer();
+    languageRef.current = lang;
+    codeByLangRef.current = {
+      ...codeByLangRef.current,
+      [lang]: sub.source_code,
+    };
+    setLanguage(lang);
+    setCodeByLang(codeByLangRef.current);
+
+    if (sub.source_code !== lastPersistedCodeRef.current[lang]) {
+      dirtyByLangRef.current[lang] = true;
+      setDraftError(null);
+      setDraftStatus('unsaved');
+      scheduleAutosave(lang, sub.source_code);
+    } else {
+      dirtyByLangRef.current[lang] = false;
+      setDraftError(null);
+      setDraftStatus(lastSavedAt ? 'saved' : 'idle');
     }
   };
 
@@ -530,10 +1044,10 @@ export const StudentQuestionEditorPage: React.FC<{
         key={question.id}
         question={question}
         onBackToWeek={() =>
-          onNavigate(`/student/labs/${labId}/weeks/${weekId}`)
+          handleNavigateWithFlush(`/student/labs/${labId}/weeks/${weekId}`)
         }
         onNavigateQuestion={(nextId) =>
-          onNavigate(
+          handleNavigateWithFlush(
             `/student/labs/${labId}/weeks/${weekId}/questions/${nextId}`
           )
         }
@@ -553,7 +1067,7 @@ export const StudentQuestionEditorPage: React.FC<{
               aria-label="Programming language"
               value={language}
               onChange={(e) =>
-                setLanguage(e.target.value as SupportedLanguage)
+                handleLanguageChange(e.target.value as SupportedLanguage)
               }
               className="lang-select ws-lang-select"
             >
@@ -561,6 +1075,51 @@ export const StudentQuestionEditorPage: React.FC<{
               <option value="java">Java 17</option>
               <option value="cpp">C++ (GCC)</option>
             </select>
+
+            {draftStatus === 'saving' && (
+              <span className="ws-draft-status is-saving" role="status" aria-live="polite">
+                <Loader2 size={12} className="ws-spin" aria-hidden="true" />
+                <span>Saving...</span>
+              </span>
+            )}
+            {draftStatus === 'saved' && (
+              <span
+                className="ws-draft-status is-saved"
+                role="status"
+                aria-live="polite"
+                title={
+                  lastSavedAt
+                    ? `Last saved at ${formatSavedTime(lastSavedAt)}`
+                    : 'Draft saved'
+                }
+              >
+                <CheckCircle2 size={12} aria-hidden="true" />
+                <span>Saved</span>
+              </span>
+            )}
+            {draftStatus === 'error' && (
+              <button
+                type="button"
+                className="ws-draft-status is-error"
+                onClick={handleRetryDraftSave}
+                title={
+                  draftError
+                    ? `${draftError} Click to retry.`
+                    : 'Draft save failed. Click to retry.'
+                }
+              >
+                <AlertCircle size={12} aria-hidden="true" />
+                <span>Save failed</span>
+              </button>
+            )}
+            {draftStatus === 'unsaved' && (
+              <span
+                className="ws-draft-status is-unsaved"
+                title="Changes will autosave after 5 seconds of inactivity"
+              >
+                Unsaved
+              </span>
+            )}
           </div>
 
           <div className="ws-editor-toolbar-actions">
@@ -613,12 +1172,7 @@ export const StudentQuestionEditorPage: React.FC<{
             language={language}
             value={currentCode}
             onMount={applyWeeklyAssignmentEditorRestrictions}
-            onChange={(val) =>
-              setCodeByLang((prev) => ({
-                ...prev,
-                [language]: val ?? '',
-              }))
-            }
+            onChange={handleCodeChange}
             options={{
               minimap: { enabled: false },
               fontSize: 13,

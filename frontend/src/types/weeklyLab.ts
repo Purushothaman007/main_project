@@ -163,6 +163,19 @@ export interface StudentSubmissionItem {
   submitted_at: string;
 }
 
+export interface StudentDraftItem {
+  id: number;
+  question_id: number;
+  language: string;
+  source_code: string;
+  updated_at: string;
+}
+
+export interface SaveDraftRequest {
+  language: SupportedLanguage;
+  source_code: string;
+}
+
 export interface StudentQuestionDetail {
   id: number;
   week_id: number;
@@ -185,6 +198,7 @@ export interface StudentQuestionDetail {
   next_question_id: number | null;
   sample_test_cases: StudentSampleTestCase[];
   submissions: StudentSubmissionItem[];
+  drafts: StudentDraftItem[];
 }
 
 export interface CreateSubmissionRequest {

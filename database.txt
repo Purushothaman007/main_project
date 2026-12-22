@@ -127,10 +127,15 @@ CREATE TABLE public.code_submissions (
     language VARCHAR(30) NOT NULL,
     source_code TEXT NOT NULL,
     status VARCHAR(20) NOT NULL DEFAULT 'saved'
-        CHECK (status IN ('saved', 'running', 'completed', 'failed')),
+        CHECK (status IN ('draft', 'saved', 'running', 'completed', 'failed', 'error')),
     execution_result JSONB,
     submitted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_code_submissions_active_draft
+    ON public.code_submissions (student_id, question_id, language)
+    WHERE status = 'draft';
 
 
 CREATE INDEX idx_lab_weeks_lab_id
