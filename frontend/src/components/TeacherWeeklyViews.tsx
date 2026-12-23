@@ -13,6 +13,7 @@ import {
   updateTeacherQuestionApi,
   updateTeacherWeekApi,
 } from '../api/client';
+import { StudyMaterialsPanel } from './StudyMaterialsPanel';
 import {
   TeacherQuestionDetail,
   TeacherSubmissionItem,
@@ -259,9 +260,17 @@ export const TeacherWeekDetailPage: React.FC<{
             >
               Edit Instructions
             </button>
-            <span className="status-box-inline">
-              Study Materials: Coming soon
-            </span>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() =>
+                document
+                  .getElementById(`study-materials-week-${weekId}`)
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+              }
+            >
+              Study Materials
+            </button>
           </div>
 
           {week.instructions && (
@@ -354,6 +363,13 @@ export const TeacherWeekDetailPage: React.FC<{
               </div>
             )}
           </div>
+
+          <StudyMaterialsPanel
+            id={`study-materials-week-${weekId}`}
+            mode="teacher"
+            labId={labId}
+            weekId={weekId}
+          />
 
           <div>
             <button
@@ -547,7 +563,11 @@ export const TeacherWeekFormPage: React.FC<{
 
           <div className="status-box">
             <p className="status-box-title">Study Materials</p>
-            <p className="status-box-text">Coming soon</p>
+            <p className="status-box-text">
+              {isEdit
+                ? 'Manage PDFs and image study materials from the Week Details page.'
+                : 'Save or publish this week first, then upload PDFs or images from the Week Details page.'}
+            </p>
           </div>
 
           <div className="form-actions-between">

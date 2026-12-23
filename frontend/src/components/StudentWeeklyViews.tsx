@@ -30,6 +30,7 @@ import {
 } from '../types/weeklyLab';
 import { AIHintChatbot } from './AIHintChatbot';
 import { QuestionDescriptionPanel } from './QuestionDescriptionPanel';
+import { StudyMaterialsPanel } from './StudyMaterialsPanel';
 
 const AUTOSAVE_DEBOUNCE_MS = 5000;
 const SUPPORTED_LANGUAGES: SupportedLanguage[] = ['python', 'java', 'cpp'];
@@ -312,15 +313,12 @@ export const StudentWeekDetailPage: React.FC<{
           )}
 
           {(activeSection === 'all' || activeSection === 'materials') && (
-            <div className="subsection">
-              <h2 className="subsection-title">STUDY MATERIALS</h2>
-              <div className="status-box">
-                <p className="status-box-text">
-                  Study materials will be available here.{' '}
-                  <strong>Coming soon</strong>
-                </p>
-              </div>
-            </div>
+            <StudyMaterialsPanel
+              id={`study-materials-student-week-${weekId}`}
+              mode="student"
+              labId={labId}
+              weekId={weekId}
+            />
           )}
 
           {(activeSection === 'all' || activeSection === 'questions') && (
