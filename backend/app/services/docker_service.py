@@ -1,5 +1,6 @@
 import io
 import os
+import shlex
 import tarfile
 import threading
 import time
@@ -78,7 +79,7 @@ class DockerService:
                     f.write(stdin)
                     if not stdin.endswith("\n"):
                         f.write("\n")
-                exec_cmd = ["sh", "-c", f"{' '.join(command)} < .stdin_input"]
+                exec_cmd = ["sh", "-c", f"{shlex.join(command)} < .stdin_input"]
 
             t_create_start = time.perf_counter()
             container = self.client.containers.create(
@@ -184,7 +185,7 @@ class DockerService:
             )
 
             logger.info(
-                f"[STAGE TIMING] Command: {' '.join(command)} | "
+                f"[STAGE TIMING] Command: {shlex.join(exec_cmd)} | "
                 f"Create: {t_create_ms}ms | Start+Stdin: {t_start_ms}ms | "
                 f"Wait: {t_wait_ms}ms | StdoutLogs: {t_stdout_ms}ms | "
                 f"StderrLogs: {t_stderr_ms}ms | TotalStage: {duration_ms}ms"
