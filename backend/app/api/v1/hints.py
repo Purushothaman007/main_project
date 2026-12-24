@@ -9,7 +9,8 @@ router = APIRouter(prefix="/api/ai", tags=["AI Hints"])
 @router.post("/hints", response_model=HintResponse)
 async def get_hint(request: Request, body: HintRequest):
     """
-    Generate a progressive programming hint using the Gemini API.
+    Generate a progressive programming hint using the configured AI provider
+    (Ollama by default, or Gemini/Groq).
 
     The request must include the student's current code, their message,
     and the desired hint level (1=conceptual, 2=algorithmic, 3=targeted).

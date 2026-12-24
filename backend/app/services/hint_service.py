@@ -1,8 +1,8 @@
 """
-Hint generation service powered by Gemini with Groq fallback.
+Hint generation service supporting Ollama (local Qwen Coder) and Gemini with Groq fallback.
 
 Design principles:
-  - One Gemini call per hint (no streaming, deterministic latency)
+  - One LLM call per hint (no streaming, deterministic latency)
   - Only the last 6 conversation turns are sent (bounded token cost)
   - Server-side checks block responses that contain full solutions
   - Bounded retries (max 2) with a safe fallback hint
@@ -14,6 +14,8 @@ import re
 import time
 from collections import defaultdict, deque
 from typing import Optional
+
+import httpx
 
 from app.core.config import settings
 from app.core.logging_config import logger
@@ -264,13 +266,118 @@ def _generate_groq_hint(
         return None
 
 
+def _generate_ollama_hint(
+    req: HintRequest,
+    user_prompt: str,
+    history,
+    hint_type: str,
+) -> HintResponse:
+    base_url = settings.OLLAMA_BASE_URL.strip().rstrip("/")
+    model_name = settings.OLLAMA_MODEL.strip()
+    timeout_sec = settings.OLLAMA_TIMEOUT_SEC
+    fallback = HintResponse(
+        hint_level=req.hint_level,
+        hint_type=hint_type,
+        message=_FALLBACK_HINTS.get(req.hint_level, _FALLBACK_HINTS[1]),
+        next_hint_available=(req.hint_level < 3),
+    )
+
+    if not base_url or not model_name:
+        logger.warning(
+            f"[HintService] Ollama not configured: base_url={base_url!r} model={model_name!r}"
+        )
+        return fallback
+
+    endpoint = f"{base_url}/api/chat"
+    messages = [{"role": "system", "content": _SYSTEM_PROMPT}]
+    for message in history:
+        role = message.role if message.role in {"user", "assistant"} else "user"
+        messages.append({"role": role, "content": message.content})
+    messages.append({"role": "user", "content": user_prompt})
+
+    for attempt in range(2):
+        try:
+            response = httpx.post(
+                endpoint,
+                json={
+                    "model": model_name,
+                    "messages": messages,
+                    "stream": False,
+                    "options": {
+                        "temperature": 0.4,
+                        "num_predict": 300,
+                    },
+                },
+                timeout=timeout_sec,
+            )
+            response.raise_for_status()
+            data = response.json()
+            hint_text = ((data.get("message") or {}).get("content") or "").strip()
+
+            if not hint_text:
+                logger.warning(
+                    f"[HintService] Ollama returned empty content: base_url={base_url} model={model_name}"
+                )
+                return fallback
+
+            if _looks_like_solution(hint_text):
+                logger.warning(
+                    f"[HintService] Ollama attempt {attempt + 1}: response flagged as solution, retrying..."
+                )
+                messages[-1] = {
+                    "role": "user",
+                    "content": (
+                        user_prompt
+                        + "\n\nIMPORTANT: Your previous response was too solution-like. "
+                        "Give only a SHORT guiding question or concept name — no code at all."
+                    ),
+                }
+                continue
+
+            logger.info(
+                f"[HintService] Ollama generated hint: model={model_name} "
+                f"level={req.hint_level} type={hint_type} len={len(hint_text)}"
+            )
+            return HintResponse(
+                hint_level=req.hint_level,
+                hint_type=hint_type,
+                message=hint_text,
+                next_hint_available=(req.hint_level < 3),
+            )
+        except httpx.HTTPStatusError as error:
+            status_code = error.response.status_code if error.response is not None else None
+            logger.warning(
+                f"[HintService] Ollama HTTP error: status={status_code} "
+                f"base_url={base_url} model={model_name}; error={error}"
+            )
+            return fallback
+        except httpx.RequestError as error:
+            logger.warning(
+                f"[HintService] Ollama unavailable: base_url={base_url} "
+                f"model={model_name}; error={error}"
+            )
+            return fallback
+        except Exception as error:
+            logger.error(
+                f"[HintService] Ollama error on attempt {attempt + 1}: "
+                f"base_url={base_url} model={model_name}; error={error}",
+                exc_info=True,
+            )
+            if attempt == 1:
+                return fallback
+
+    logger.warning("[HintService] Ollama attempts flagged as solution; using fallback hint.")
+    return fallback
+
+
 # ---------------------------------------------------------------------------
 # Public hint generation function
 # ---------------------------------------------------------------------------
 
 def generate_hint(req: HintRequest, client_key: str = "anonymous") -> HintResponse:
     """
-    Generate a progressive hint using Gemini.
+    Generate a progressive hint using the configured provider (Ollama by default,
+    or Gemini with Groq fallback).
 
     Args:
         req:        Validated HintRequest from the API layer.
@@ -291,6 +398,7 @@ def generate_hint(req: HintRequest, client_key: str = "anonymous") -> HintRespon
     if not req.student_message.strip():
         raise ValueError("Please type a question before requesting a hint.")
 
+    provider = (req.provider or settings.HINT_PROVIDER or "ollama").strip().lower()
     model_name = settings.GEMINI_MODEL
     hint_type = _HINT_TYPE_MAP.get(req.hint_level, "conceptual")
 
@@ -300,12 +408,15 @@ def generate_hint(req: HintRequest, client_key: str = "anonymous") -> HintRespon
     # Limit conversation history to last 6 turns (3 exchanges)
     history = (req.conversation_history or [])[-6:]
 
+    if provider == "ollama":
+        return _generate_ollama_hint(req, user_prompt, history, hint_type)
+
     def groq_fallback():
-        if req.provider == "groq":
+        if provider == "groq":
             return None
         return _generate_groq_hint(req, user_prompt, history, hint_type)
 
-    if req.provider == "groq":
+    if provider == "groq":
         groq_hint = _generate_groq_hint(req, user_prompt, history, hint_type)
         if groq_hint is not None:
             return groq_hint

@@ -44,7 +44,7 @@ def test_generate_hint_uses_configured_model(monkeypatch):
     monkeypatch.setitem(sys.modules, "google.genai.types", fake_types)
 
     response = hint_service.generate_hint(
-        HintRequest(language="python", student_message="How should I start?"),
+        HintRequest(provider="gemini", language="python", student_message="How should I start?"),
         client_key="test-client",
     )
 
@@ -78,7 +78,7 @@ def test_generate_hint_returns_fallback_for_missing_model(monkeypatch, caplog):
     monkeypatch.setitem(sys.modules, "google.genai.types", fake_types)
 
     response = hint_service.generate_hint(
-        HintRequest(language="python", student_message="How should I start?"),
+        HintRequest(provider="gemini", language="python", student_message="How should I start?"),
         client_key="missing-model-test",
     )
 
@@ -138,7 +138,7 @@ def test_generate_hint_uses_groq_when_gemini_is_unavailable(monkeypatch):
     monkeypatch.setitem(sys.modules, "groq", fake_groq_module)
 
     response = hint_service.generate_hint(
-        HintRequest(language="python", student_message="How should I start?"),
+        HintRequest(provider="gemini", language="python", student_message="How should I start?"),
         client_key="groq-fallback-test",
     )
 
@@ -177,5 +177,135 @@ def test_selecting_groq_uses_it_before_gemini(monkeypatch):
 
     assert groq_requests == ["groq"]
     assert response.message == "What value should be tracked as you process each item?"
+
+
+def test_generate_hint_uses_ollama_by_default(monkeypatch):
+    import httpx
+
+    captured_calls = []
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "model": "qwen-coder",
+                "message": {
+                    "role": "assistant",
+                    "content": "What should your loop invariant hold after each step?",
+                },
+                "done": True,
+            }
+
+    def fake_post(url, json=None, timeout=None):
+        captured_calls.append({"url": url, "json": json, "timeout": timeout})
+        return FakeResponse()
+
+    monkeypatch.setattr(settings, "HINT_PROVIDER", "ollama")
+    monkeypatch.setattr(settings, "OLLAMA_BASE_URL", "http://localhost:11434/")
+    monkeypatch.setattr(settings, "OLLAMA_MODEL", "qwen-coder")
+    monkeypatch.setattr(settings, "OLLAMA_TIMEOUT_SEC", 45)
+    monkeypatch.setattr(httpx, "post", fake_post)
+
+    response = hint_service.generate_hint(
+        HintRequest(
+            language="python",
+            student_message="How do I start?",
+            problem_statement="Find the maximum element in a list.",
+            source_code="nums = [1, 2, 3]",
+            conversation_history=[
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": "What do you want to track?"},
+            ],
+        ),
+        client_key="ollama-default-test",
+    )
+
+    assert len(captured_calls) == 1
+    call = captured_calls[0]
+    assert call["url"] == "http://localhost:11434/api/chat"
+    assert call["timeout"] == 45
+    assert call["json"]["model"] == "qwen-coder"
+    assert call["json"]["stream"] is False
+    assert call["json"]["messages"][0]["role"] == "system"
+    assert call["json"]["messages"][1] == {"role": "user", "content": "Hi"}
+    assert call["json"]["messages"][2] == {"role": "assistant", "content": "What do you want to track?"}
+    assert "Find the maximum element in a list." in call["json"]["messages"][3]["content"]
+    assert response.message == "What should your loop invariant hold after each step?"
+    assert response.hint_level == 1
+    assert response.next_hint_available is True
+
+
+def test_ollama_retries_when_response_looks_like_solution(monkeypatch):
+    import httpx
+
+    attempts = []
+    replies = [
+        "Here is the complete solution:\n```python\nprint(42)\n```",
+        "Try tracking the best value seen so far as you scan the list.",
+    ]
+
+    class FakeResponse:
+        def __init__(self, content):
+            self._content = content
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"message": {"role": "assistant", "content": self._content}}
+
+    def fake_post(url, json=None, timeout=None):
+        attempts.append(json["messages"][-1]["content"])
+        return FakeResponse(replies[len(attempts) - 1])
+
+    monkeypatch.setattr(settings, "OLLAMA_BASE_URL", "http://localhost:11434")
+    monkeypatch.setattr(settings, "OLLAMA_MODEL", "qwen-coder")
+    monkeypatch.setattr(httpx, "post", fake_post)
+
+    response = hint_service.generate_hint(
+        HintRequest(provider="ollama", language="python", student_message="Give me a hint"),
+        client_key="ollama-retry-test",
+    )
+
+    assert len(attempts) == 2
+    assert "too solution-like" in attempts[1]
+    assert response.message == "Try tracking the best value seen so far as you scan the list."
+
+
+def test_ollama_returns_fallback_when_unreachable_or_missing_model(monkeypatch, caplog):
+    import httpx
+
+    def fail_connect(url, json=None, timeout=None):
+        raise httpx.ConnectError("Connection refused")
+
+    monkeypatch.setattr(settings, "OLLAMA_BASE_URL", "http://localhost:11434")
+    monkeypatch.setattr(settings, "OLLAMA_MODEL", "qwen-coder")
+    monkeypatch.setattr(httpx, "post", fail_connect)
+
+    response = hint_service.generate_hint(
+        HintRequest(provider="ollama", language="python", student_message="Need help"),
+        client_key="ollama-connect-fail-test",
+    )
+    assert response.message == hint_service._FALLBACK_HINTS[1]
+    assert "base_url=http://localhost:11434" in caplog.text
+    assert "model=qwen-coder" in caplog.text
+    assert "Connection refused" not in response.message
+
+    caplog.clear()
+
+    def fail_404(url, json=None, timeout=None):
+        request = httpx.Request("POST", url)
+        resp = httpx.Response(404, request=request, json={"error": "model not found"})
+        raise httpx.HTTPStatusError("404 Not Found", request=request, response=resp)
+
+    monkeypatch.setattr(httpx, "post", fail_404)
+    response_404 = hint_service.generate_hint(
+        HintRequest(provider="ollama", language="python", student_message="Need help"),
+        client_key="ollama-404-test",
+    )
+    assert response_404.message == hint_service._FALLBACK_HINTS[1]
+    assert "status=404" in caplog.text
 
 

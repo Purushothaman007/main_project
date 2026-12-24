@@ -16,6 +16,7 @@ import {
   getStudentLabWeeksApi,
   getStudentQuestionDetailApi,
   getStudentWeekDetailApi,
+  requestHintApi,
   saveStudentDraftApi,
   saveStudentDraftKeepalive,
   saveStudentSubmissionApi,
@@ -28,8 +29,9 @@ import {
   StudentWeekSummary,
   SupportedLanguage,
 } from '../types/weeklyLab';
-import { AIHintChatbot } from './AIHintChatbot';
+import { AIHintChatbot, HintRequestPayload } from './AIHintChatbot';
 import { QuestionDescriptionPanel } from './QuestionDescriptionPanel';
+import { StudyMaterialsPanel } from './StudyMaterialsPanel';
 
 const AUTOSAVE_DEBOUNCE_MS = 5000;
 const SUPPORTED_LANGUAGES: SupportedLanguage[] = ['python', 'java', 'cpp'];
@@ -312,15 +314,12 @@ export const StudentWeekDetailPage: React.FC<{
           )}
 
           {(activeSection === 'all' || activeSection === 'materials') && (
-            <div className="subsection">
-              <h2 className="subsection-title">STUDY MATERIALS</h2>
-              <div className="status-box">
-                <p className="status-box-text">
-                  Study materials will be available here.{' '}
-                  <strong>Coming soon</strong>
-                </p>
-              </div>
-            </div>
+            <StudyMaterialsPanel
+              id={`study-materials-student-week-${weekId}`}
+              mode="student"
+              labId={labId}
+              weekId={weekId}
+            />
           )}
 
           {(activeSection === 'all' || activeSection === 'questions') && (
@@ -988,6 +987,49 @@ export const StudentQuestionEditorPage: React.FC<{
     }
   };
 
+  const handleRequestHint = useCallback(
+    async (payload: HintRequestPayload): Promise<string> => {
+      const priorMessages = payload.history
+        .filter((m) => m.id !== 'welcome')
+        .slice(0, -1);
+      const userTurnCount = payload.history.filter((m) => m.role === 'user').length;
+      const hintLevel = Math.min(3, Math.max(1, userTurnCount)) as 1 | 2 | 3;
+
+      const problemParts = [
+        `Title: ${payload.questionTitle}`,
+        question?.problem_statement?.trim() || '',
+        question?.input_format?.trim()
+          ? `Input Format:\n${question.input_format.trim()}`
+          : '',
+        question?.output_format?.trim()
+          ? `Output Format:\n${question.output_format.trim()}`
+          : '',
+        question?.constraints_text?.trim()
+          ? `Constraints:\n${question.constraints_text.trim()}`
+          : '',
+        question?.sample_test_cases?.length
+          ? `Sample Input:\n${question.sample_test_cases[0].input_data}\nSample Output:\n${question.sample_test_cases[0].expected_output}`
+          : '',
+      ].filter(Boolean);
+
+      const response = await requestHintApi({
+        language: payload.language,
+        source_code: codeByLangRef.current[payload.language] ?? '',
+        hint_level: hintLevel,
+        student_message: payload.message,
+        error_output: execResult?.stderr ?? '',
+        conversation_history: priorMessages.slice(-6).map((m) => ({
+          role: m.role,
+          content: m.content,
+        })),
+        problem_statement: problemParts.join('\n\n').slice(0, 4000),
+      });
+
+      return response.message;
+    },
+    [execResult?.stderr, question]
+  );
+
   if (isLoading) {
     return (
       <div className="ws-state-shell">
@@ -1265,6 +1307,7 @@ export const StudentQuestionEditorPage: React.FC<{
         questionId={question.id}
         questionTitle={question.title}
         language={language}
+        onRequestHint={handleRequestHint}
       />
     </div>
   );

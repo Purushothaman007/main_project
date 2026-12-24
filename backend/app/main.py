@@ -12,6 +12,7 @@ from app.api.teacher import router as teacher_router
 from app.api.teacher_weekly import router as teacher_weekly_router
 from app.api.student import router as student_router
 from app.api.student_weekly import router as student_weekly_router
+from app.api.study_materials import router as study_materials_router
 
 setup_logging()
 
@@ -73,5 +74,6 @@ app.include_router(teacher_router)
 app.include_router(teacher_weekly_router)
 app.include_router(student_router)
 app.include_router(student_weekly_router)
+app.include_router(study_materials_router)
 app.include_router(execute_router, prefix=settings.API_V1_STR)
 app.include_router(hints_router)

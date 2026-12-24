@@ -19,6 +19,21 @@ class Settings(BaseSettings):
     # Authentication
     AUTH_SECRET_KEY: str = Field(default="", description="Secret key for signing auth tokens")
     AUTH_TOKEN_EXPIRE_MINUTES: int = Field(default=480, description="Auth token expiration in minutes")
+
+    # Supabase Storage (Study Materials)
+    SUPABASE_URL: str = Field(default="", description="Supabase project URL")
+    SUPABASE_SERVICE_ROLE_KEY: str = Field(
+        default="", description="Supabase service role key (backend only)"
+    )
+    SUPABASE_STORAGE_BUCKET: str = Field(
+        default="study-materials", description="Private Supabase Storage bucket name"
+    )
+    STUDY_MATERIAL_MAX_FILE_SIZE_BYTES: int = Field(
+        default=10 * 1024 * 1024, description="Max study material file size in bytes (10MB)"
+    )
+    STUDY_MATERIAL_SIGNED_URL_EXPIRE_SEC: int = Field(
+        default=300, description="Signed URL expiration time in seconds (5 minutes)"
+    )
     
     # Resource Limits (Section 10)
     CPU_LIMIT: float = Field(default=1.0, description="CPU limit in cores")
@@ -30,7 +45,23 @@ class Settings(BaseSettings):
     MAX_STDOUT_SIZE_BYTES: int = Field(default=1 * 1024 * 1024, description="Max stdout size in bytes (1MB)")
     MAX_PIDS: int = Field(default=64, description="Max process limit")
 
-    # Gemini AI Hint Assistant
+    # AI Hint Assistant
+    HINT_PROVIDER: str = Field(
+        default="ollama",
+        description="Default hint provider: ollama | gemini | groq",
+    )
+    OLLAMA_BASE_URL: str = Field(
+        default="http://localhost:11434",
+        description="Base URL for the Ollama server",
+    )
+    OLLAMA_MODEL: str = Field(
+        default="qwen-coder",
+        description="Ollama model name for hint generation",
+    )
+    OLLAMA_TIMEOUT_SEC: int = Field(
+        default=60,
+        description="Request timeout in seconds for Ollama hint generation",
+    )
     GEMINI_API_KEY: str = Field(default="", description="Google Gemini API key")
     GEMINI_MODEL: str = Field(default="gemini-3.8-flash", description="Gemini model name")
     GROQ_API_KEY: str = Field(default="", description="Groq API key for hint fallback")

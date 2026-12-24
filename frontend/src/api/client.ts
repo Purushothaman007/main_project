@@ -9,6 +9,11 @@ import {
 } from '../types/auth';
 import { CreateLabRequest, JoinLabRequest, JoinLabResponse, Lab, LabStudent, StudentLabItem } from '../types/lab';
 import {
+  StudyMaterialAccessMode,
+  StudyMaterialAccessResponse,
+  StudyMaterialItem,
+} from '../types/studyMaterial';
+import {
   CreateSubmissionRequest,
   ExecutionRequest,
   ExecutionResponse,
@@ -142,6 +147,37 @@ export const getStudentLabDetailApi = async (labId: number): Promise<StudentLabI
 export const executeCodeApi = async (payload: ExecutionRequest): Promise<ExecutionResponse> => {
   const response = await api.post<ExecutionResponse>('/api/v1/execute', payload, {
     timeout: 30000,
+  });
+  return response.data;
+};
+
+// AI Hint Assistant
+export interface HintConversationMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface HintApiRequest {
+  provider?: 'ollama' | 'gemini' | 'groq';
+  language: ExecutionRequest['language'];
+  source_code?: string;
+  hint_level?: 1 | 2 | 3;
+  student_message: string;
+  error_output?: string;
+  conversation_history?: HintConversationMessage[];
+  problem_statement?: string;
+}
+
+export interface HintApiResponse {
+  hint_level: number;
+  hint_type: string;
+  message: string;
+  next_hint_available: boolean;
+}
+
+export const requestHintApi = async (payload: HintApiRequest): Promise<HintApiResponse> => {
+  const response = await api.post<HintApiResponse>('/api/ai/hints', payload, {
+    timeout: 70000,
   });
   return response.data;
 };
@@ -341,6 +377,95 @@ export const saveStudentSubmissionApi = async (
   const response = await api.post<StudentSubmissionItem>(
     `/api/student/labs/${labId}/weeks/${weekId}/questions/${questionId}/submissions`,
     payload
+  );
+  return response.data;
+};
+
+// Study Materials APIs (Teacher)
+export const getTeacherStudyMaterialsApi = async (
+  labId: number,
+  weekId: number
+): Promise<StudyMaterialItem[]> => {
+  const response = await api.get<StudyMaterialItem[]>(
+    `/api/teacher/labs/${labId}/weeks/${weekId}/materials`
+  );
+  return response.data;
+};
+
+export const uploadTeacherStudyMaterialApi = async (
+  labId: number,
+  weekId: number,
+  payload: { title: string; description?: string; file: File },
+  onProgress?: (percent: number) => void
+): Promise<StudyMaterialItem> => {
+  const formData = new FormData();
+  formData.append('title', payload.title);
+  if (payload.description && payload.description.trim()) {
+    formData.append('description', payload.description.trim());
+  }
+  formData.append('file', payload.file);
+
+  const response = await api.post<StudyMaterialItem>(
+    `/api/teacher/labs/${labId}/weeks/${weekId}/materials`,
+    formData,
+    {
+      headers: {
+        'Content-Type': 'multipart/form-data',
+      },
+      timeout: 60000,
+      onUploadProgress: (progressEvent) => {
+        if (!onProgress || !progressEvent.total) return;
+        const pct = Math.round((progressEvent.loaded * 100) / progressEvent.total);
+        onProgress(Math.min(100, Math.max(0, pct)));
+      },
+    }
+  );
+  return response.data;
+};
+
+export const getTeacherStudyMaterialAccessApi = async (
+  labId: number,
+  weekId: number,
+  materialId: number,
+  mode: StudyMaterialAccessMode
+): Promise<StudyMaterialAccessResponse> => {
+  const response = await api.get<StudyMaterialAccessResponse>(
+    `/api/teacher/labs/${labId}/weeks/${weekId}/materials/${materialId}/access`,
+    { params: { mode } }
+  );
+  return response.data;
+};
+
+export const deleteTeacherStudyMaterialApi = async (
+  labId: number,
+  weekId: number,
+  materialId: number
+): Promise<void> => {
+  await api.delete(
+    `/api/teacher/labs/${labId}/weeks/${weekId}/materials/${materialId}`
+  );
+};
+
+// Study Materials APIs (Student)
+export const getStudentStudyMaterialsApi = async (
+  labId: number,
+  weekId: number
+): Promise<StudyMaterialItem[]> => {
+  const response = await api.get<StudyMaterialItem[]>(
+    `/api/student/labs/${labId}/weeks/${weekId}/materials`
+  );
+  return response.data;
+};
+
+export const getStudentStudyMaterialAccessApi = async (
+  labId: number,
+  weekId: number,
+  materialId: number,
+  mode: StudyMaterialAccessMode
+): Promise<StudyMaterialAccessResponse> => {
+  const response = await api.get<StudyMaterialAccessResponse>(
+    `/api/student/labs/${labId}/weeks/${weekId}/materials/${materialId}/access`,
+    { params: { mode } }
   );
   return response.data;
 };
