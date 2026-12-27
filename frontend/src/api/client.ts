@@ -7,7 +7,17 @@ import {
   RegisterRequest,
   User,
 } from '../types/auth';
-import { CreateLabRequest, JoinLabRequest, JoinLabResponse, Lab, LabStudent, StudentLabItem } from '../types/lab';
+import {
+  AddLabTeacherRequest,
+  AvailableTeacher,
+  CreateLabRequest,
+  JoinLabRequest,
+  JoinLabResponse,
+  Lab,
+  LabStudent,
+  LabTeacher,
+  StudentLabItem,
+} from '../types/lab';
 import {
   StudyMaterialAccessMode,
   StudyMaterialAccessResponse,
@@ -123,9 +133,52 @@ export const getTeacherLabDetailApi = async (labId: number): Promise<Lab> => {
   return response.data;
 };
 
+export const deleteTeacherLabApi = async (labId: number): Promise<void> => {
+  await api.delete(`/api/teacher/labs/${labId}`);
+};
+
+export const getLabTeachersApi = async (labId: number): Promise<LabTeacher[]> => {
+  const response = await api.get<LabTeacher[]>(`/api/teacher/labs/${labId}/teachers`);
+  return response.data;
+};
+
+export const getAvailableLabTeachersApi = async (
+  labId: number
+): Promise<AvailableTeacher[]> => {
+  const response = await api.get<AvailableTeacher[]>(
+    `/api/teacher/labs/${labId}/available-teachers`
+  );
+  return response.data;
+};
+
+export const addLabTeacherApi = async (
+  labId: number,
+  payload: AddLabTeacherRequest
+): Promise<LabTeacher> => {
+  const response = await api.post<LabTeacher>(
+    `/api/teacher/labs/${labId}/teachers`,
+    payload
+  );
+  return response.data;
+};
+
+export const removeLabTeacherApi = async (
+  labId: number,
+  teacherId: number
+): Promise<void> => {
+  await api.delete(`/api/teacher/labs/${labId}/teachers/${teacherId}`);
+};
+
 export const getLabStudentsApi = async (labId: number): Promise<LabStudent[]> => {
   const response = await api.get<LabStudent[]>(`/api/teacher/labs/${labId}/students`);
   return response.data;
+};
+
+export const removeLabStudentApi = async (
+  labId: number,
+  studentId: number
+): Promise<void> => {
+  await api.delete(`/api/teacher/labs/${labId}/students/${studentId}`);
 };
 
 export const getStudentLabsApi = async (): Promise<StudentLabItem[]> => {
@@ -214,6 +267,13 @@ export const updateTeacherWeekApi = async (
     payload
   );
   return response.data;
+};
+
+export const deleteTeacherWeekApi = async (
+  labId: number,
+  weekId: number
+): Promise<void> => {
+  await api.delete(`/api/teacher/labs/${labId}/weeks/${weekId}`);
 };
 
 export const getTeacherQuestionDetailApi = async (

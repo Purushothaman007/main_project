@@ -69,6 +69,7 @@ class TeacherWeekDetailResponse(BaseModel):
     title: str
     instructions: str | None
     is_published: bool
+    is_owner: bool = True
     created_at: datetime
     questions: list[TeacherQuestionSummary]
 

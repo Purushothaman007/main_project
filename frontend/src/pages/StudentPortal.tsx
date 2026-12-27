@@ -267,7 +267,14 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
               <div className="detail-meta-row">
                 <span className="detail-meta-item">
-                  <strong>Teacher:</strong> {selectedLab.teacher_name}
+                  <strong>
+                    {selectedLab.co_teacher_names && selectedLab.co_teacher_names.length > 0
+                      ? 'Teachers:'
+                      : 'Teacher:'}
+                  </strong>{' '}
+                  {selectedLab.co_teacher_names && selectedLab.co_teacher_names.length > 0
+                    ? [selectedLab.teacher_name, ...selectedLab.co_teacher_names].join(', ')
+                    : selectedLab.teacher_name}
                 </span>
                 <span className="detail-meta-item">
                   <strong>Joined:</strong> {formatDate(selectedLab.joined_at)}
@@ -371,7 +378,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                       <span className="lab-list-desc">{lab.description}</span>
                     )}
                     <span className="lab-list-teacher">
-                      {lab.teacher_name}
+                      {lab.co_teacher_names && lab.co_teacher_names.length > 0
+                        ? [lab.teacher_name, ...lab.co_teacher_names].join(', ')
+                        : lab.teacher_name}
                     </span>
                   </div>
                   <div className="lab-list-meta">

@@ -3,6 +3,7 @@ import {
   createTeacherQuestionApi,
   createTeacherWeekApi,
   deleteTeacherQuestionApi,
+  deleteTeacherWeekApi,
   extractApiError,
   getTeacherLabDetailApi,
   getTeacherLabWeeksApi,
@@ -144,6 +145,7 @@ export const TeacherWeekDetailPage: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyQuestionId, setBusyQuestionId] = useState<number | null>(null);
+  const [isDeletingWeek, setIsDeletingWeek] = useState(false);
 
   const loadWeek = useCallback(async () => {
     setIsLoading(true);
@@ -186,6 +188,26 @@ export const TeacherWeekDetailPage: React.FC<{
       setActionError(extractApiError(err, 'Could not update question status.'));
     } finally {
       setBusyQuestionId(null);
+    }
+  };
+
+  const handleDeleteWeek = async () => {
+    if (!week || !week.is_owner) return;
+    if (
+      !window.confirm(
+        `Delete Week ${formatWeekNum(week.week_number)} (${week.title})? This will permanently remove all questions, test cases, study materials, and student submissions in this week.`
+      )
+    ) {
+      return;
+    }
+    setActionError(null);
+    setIsDeletingWeek(true);
+    try {
+      await deleteTeacherWeekApi(labId, weekId);
+      onNavigate(`/teacher/labs/${labId}`);
+    } catch (err) {
+      setActionError(extractApiError(err, 'Could not delete week.'));
+      setIsDeletingWeek(false);
     }
   };
 
@@ -256,6 +278,7 @@ export const TeacherWeekDetailPage: React.FC<{
             <button
               type="button"
               className="btn btn-secondary"
+              disabled={isDeletingWeek}
               onClick={() => onNavigate(`/teacher/labs/${labId}/weeks/${weekId}/edit`)}
             >
               Edit Instructions
@@ -263,6 +286,7 @@ export const TeacherWeekDetailPage: React.FC<{
             <button
               type="button"
               className="btn btn-secondary"
+              disabled={isDeletingWeek}
               onClick={() =>
                 document
                   .getElementById(`study-materials-week-${weekId}`)
@@ -271,7 +295,25 @@ export const TeacherWeekDetailPage: React.FC<{
             >
               Study Materials
             </button>
+            {week.is_owner && (
+              <button
+                type="button"
+                className="btn btn-danger-outline"
+                disabled={isDeletingWeek}
+                onClick={handleDeleteWeek}
+              >
+                {isDeletingWeek ? 'Deleting Week...' : 'Delete Week'}
+              </button>
+            )}
           </div>
+
+          {!week.is_owner && (
+            <div className="shared-lab-note">
+              You are a co-teacher on this shared lab. You can create and edit
+              weeks and assignments, while only the parent teacher can delete
+              them.
+            </div>
+          )}
 
           {week.instructions && (
             <div className="status-box">
@@ -348,14 +390,16 @@ export const TeacherWeekDetailPage: React.FC<{
                         >
                           Edit
                         </button>
-                        <button
-                          type="button"
-                          className="btn btn-danger-outline btn-sm"
-                          disabled={isBusy}
-                          onClick={() => handleDeleteQuestion(q.id, q.title)}
-                        >
-                          Remove
-                        </button>
+                        {week.is_owner && (
+                          <button
+                            type="button"
+                            className="btn btn-danger-outline btn-sm"
+                            disabled={isBusy}
+                            onClick={() => handleDeleteQuestion(q.id, q.title)}
+                          >
+                            Remove
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -369,6 +413,7 @@ export const TeacherWeekDetailPage: React.FC<{
             mode="teacher"
             labId={labId}
             weekId={weekId}
+            canDelete={week.is_owner}
           />
 
           <div>

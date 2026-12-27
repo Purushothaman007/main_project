@@ -3,7 +3,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.teacher import _get_owned_lab
+from app.api.teacher import _get_accessible_lab, _get_owned_lab
 from app.core.database import get_db
 from app.core.security import require_teacher
 from app.models.code_submission import CodeSubmission
@@ -28,6 +28,21 @@ from app.schemas.weekly_lab import (
 router = APIRouter(prefix="/api/teacher", tags=["Teacher"])
 
 
+def _get_accessible_week(
+    db: Session, lab_id: int, week_id: int, teacher_id: int
+) -> tuple[Lab, LabWeek, bool]:
+    lab, is_owner = _get_accessible_lab(db, lab_id, teacher_id)
+    week = db.execute(
+        select(LabWeek).where(LabWeek.id == week_id, LabWeek.lab_id == lab.id)
+    ).scalar_one_or_none()
+    if week is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Week not found.",
+        )
+    return lab, week, is_owner
+
+
 def _get_owned_week(
     db: Session, lab_id: int, week_id: int, teacher_id: int
 ) -> tuple[Lab, LabWeek]:
@@ -41,6 +56,23 @@ def _get_owned_week(
             detail="Week not found.",
         )
     return lab, week
+
+
+def _get_accessible_question(
+    db: Session, lab_id: int, week_id: int, question_id: int, teacher_id: int
+) -> tuple[Lab, LabWeek, LabQuestion, bool]:
+    lab, week, is_owner = _get_accessible_week(db, lab_id, week_id, teacher_id)
+    question = db.execute(
+        select(LabQuestion).where(
+            LabQuestion.id == question_id, LabQuestion.week_id == week.id
+        )
+    ).scalar_one_or_none()
+    if question is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Question not found.",
+        )
+    return lab, week, question, is_owner
 
 
 def _get_owned_question(
@@ -88,7 +120,7 @@ def list_lab_weeks(
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
-    lab = _get_owned_lab(db, lab_id, current_teacher.id)
+    lab, _ = _get_accessible_lab(db, lab_id, current_teacher.id)
     rows = db.execute(
         select(LabWeek, func.count(LabQuestion.id).label("question_count"))
         .outerjoin(LabQuestion, LabQuestion.week_id == LabWeek.id)
@@ -122,7 +154,7 @@ def create_lab_week(
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
-    lab = _get_owned_lab(db, lab_id, current_teacher.id)
+    lab, _ = _get_accessible_lab(db, lab_id, current_teacher.id)
     week = LabWeek(
         lab_id=lab.id,
         week_number=payload.week_number,
@@ -160,7 +192,7 @@ def get_lab_week_detail(
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
-    lab, week = _get_owned_week(db, lab_id, week_id, current_teacher.id)
+    lab, week, is_owner = _get_accessible_week(db, lab_id, week_id, current_teacher.id)
     q_rows = db.execute(
         select(LabQuestion, func.count(QuestionTestCase.id).label("test_case_count"))
         .outerjoin(QuestionTestCase, QuestionTestCase.question_id == LabQuestion.id)
@@ -177,6 +209,7 @@ def get_lab_week_detail(
         title=week.title,
         instructions=week.instructions,
         is_published=week.is_published,
+        is_owner=is_owner,
         created_at=week.created_at,
         questions=[
             TeacherQuestionSummary(
@@ -202,7 +235,7 @@ def update_lab_week(
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
-    _, week = _get_owned_week(db, lab_id, week_id, current_teacher.id)
+    _, week, _ = _get_accessible_week(db, lab_id, week_id, current_teacher.id)
     week.week_number = payload.week_number
     week.title = payload.title
     week.instructions = payload.instructions
@@ -259,7 +292,7 @@ def get_week_question_detail(
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
-    _, _, question = _get_owned_question(
+    _, _, question, _ = _get_accessible_question(
         db, lab_id, week_id, question_id, current_teacher.id
     )
     test_cases = db.execute(
@@ -298,7 +331,7 @@ def create_week_question(
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
-    _, week = _get_owned_week(db, lab_id, week_id, current_teacher.id)
+    _, week, _ = _get_accessible_week(db, lab_id, week_id, current_teacher.id)
     normalized_tcs = _normalize_test_cases(payload.test_cases)
     sample_in, sample_out = _extract_first_sample(normalized_tcs)
 
@@ -374,7 +407,7 @@ def update_week_question(
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
-    _, _, question = _get_owned_question(
+    _, _, question, _ = _get_accessible_question(
         db, lab_id, week_id, question_id, current_teacher.id
     )
     normalized_tcs = _normalize_test_cases(payload.test_cases)
@@ -452,7 +485,7 @@ def toggle_question_publish(
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
-    _, _, question = _get_owned_question(
+    _, _, question, _ = _get_accessible_question(
         db, lab_id, week_id, question_id, current_teacher.id
     )
     question.is_published = payload.is_published
@@ -507,7 +540,7 @@ def list_week_submissions(
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
-    _, week = _get_owned_week(db, lab_id, week_id, current_teacher.id)
+    _, week, _ = _get_accessible_week(db, lab_id, week_id, current_teacher.id)
 
     stmt = (
         select(CodeSubmission, LabQuestion.title, User.name, User.email)

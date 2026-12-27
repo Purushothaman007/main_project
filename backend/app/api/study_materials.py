@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.student_weekly import _get_published_week
-from app.api.teacher_weekly import _get_owned_week
+from app.api.teacher_weekly import _get_accessible_week, _get_owned_week
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import require_student, require_teacher
@@ -119,7 +119,7 @@ def teacher_list_study_materials(
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
-    _, week = _get_owned_week(db, lab_id, week_id, current_teacher.id)
+    _, week, _ = _get_accessible_week(db, lab_id, week_id, current_teacher.id)
     return _list_materials_for_week(db, week.id)
 
 
@@ -138,8 +138,8 @@ async def teacher_upload_study_material(
     current_teacher: User = Depends(require_teacher),
     storage: SupabaseStorageService = Depends(get_storage_service),
 ):
-    # Verify teacher ownership of the lab and week before reading or uploading.
-    lab, week = _get_owned_week(db, lab_id, week_id, current_teacher.id)
+    # Verify teacher has access to the lab and week before reading or uploading.
+    lab, week, _ = _get_accessible_week(db, lab_id, week_id, current_teacher.id)
 
     cleaned_title = title.strip()
     if not cleaned_title:
@@ -249,7 +249,7 @@ def teacher_get_study_material_access(
     current_teacher: User = Depends(require_teacher),
     storage: SupabaseStorageService = Depends(get_storage_service),
 ):
-    _, week = _get_owned_week(db, lab_id, week_id, current_teacher.id)
+    _, week, _ = _get_accessible_week(db, lab_id, week_id, current_teacher.id)
     material = _get_week_material_or_404(db, week.id, material_id)
     return _generate_access_response(material, mode, storage)
 

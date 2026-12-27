@@ -54,6 +54,7 @@ export interface TeacherWeekDetail {
   title: string;
   instructions: string | null;
   is_published: boolean;
+  is_owner: boolean;
   created_at: string;
   questions: TeacherQuestionSummary[];
 }
