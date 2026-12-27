@@ -55,13 +55,28 @@ class Settings(BaseSettings):
         description="Base URL for the Ollama server",
     )
     OLLAMA_MODEL: str = Field(
-        default="qwen-coder",
-        description="Ollama model name for hint generation",
+        default="",
+        description="Ollama model name for hint generation (set in .env)",
     )
     OLLAMA_TIMEOUT_SEC: int = Field(
         default=60,
         description="Request timeout in seconds for Ollama hint generation",
     )
+
+    # Automatic test case generation (separate Ollama server and model)
+    TESTGEN_BASE_URL: str = Field(
+        default="",
+        description="Base URL for the Ollama server used by test case generation (set in .env)",
+    )
+    TESTGEN_MODEL: str = Field(
+        default="",
+        description="Ollama model name for test case generation (set in .env)",
+    )
+    TESTGEN_TIMEOUT_SEC: int = Field(
+        default=300, description="Timeout in seconds for one test generation LLM request"
+    )
+    TESTGEN_SEED: int = Field(default=42, description="Fixed random seed for generated inputs")
+
     GEMINI_API_KEY: str = Field(default="", description="Google Gemini API key")
     GEMINI_MODEL: str = Field(default="gemini-3.8-flash", description="Gemini model name")
     GROQ_API_KEY: str = Field(default="", description="Groq API key for hint fallback")

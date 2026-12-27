@@ -342,7 +342,7 @@ class ExecutionService:
             # ---- Compile step (Java, C++) --------------------------------
             if lang_config.compile:
                 compile_timeout = settings.MAX_COMPILATION_TIME_SEC
-                compile_timed_out, compile_exit, compile_stdout, compile_stderr, _ = (
+                compile_timed_out, compile_exit, compile_stdout, compile_stderr, _, _ = (
                     docker_service.exec_in_warm_container(
                         container=container,
                         command=lang_config.compile,
@@ -383,7 +383,7 @@ class ExecutionService:
             run_command = ["sh", "-c", f"{run_cmd_str} < .stdin_input"]
 
             run_timeout = settings.MAX_EXECUTION_TIME_SEC
-            timed_out, exit_code, stdout_str, stderr_str, duration_ms = (
+            timed_out, exit_code, stdout_str, stderr_str, duration_ms, out_exceeded = (
                 docker_service.exec_in_warm_container(
                     container=container,
                     command=run_command,
@@ -402,6 +402,19 @@ class ExecutionService:
                     exit_code=-1,
                     execution_time_ms=run_timeout * 1000,
                     status=ExecutionStatus.TIME_LIMIT_EXCEEDED,
+                    execution_id=exec_id,
+                )
+
+            if out_exceeded:
+                logger.info(f"[{exec_id}] Output limit exceeded (warm)")
+                return ExecutionResponse(
+                    success=False,
+                    language=request.language,
+                    stdout=stdout_str,
+                    stderr=stderr_str + "\n[Output limit exceeded]",
+                    exit_code=exit_code,
+                    execution_time_ms=duration_ms,
+                    status=ExecutionStatus.OUTPUT_LIMIT_EXCEEDED,
                     execution_id=exec_id,
                 )
 

@@ -12,8 +12,10 @@ from app.models.lab import Lab
 from app.models.lab_enrollment import LabEnrollment
 from app.models.lab_question import LabQuestion
 from app.models.lab_week import LabWeek
+from app.models.question import Question
 from app.models.question_test_case import QuestionTestCase
 from app.models.user import User
+from app.services import grading_service
 from app.schemas.weekly_lab import (
     CreateSubmissionRequest,
     SaveDraftRequest,
@@ -148,8 +150,10 @@ def get_student_week_detail(
     rows = db.execute(
         select(
             LabQuestion,
+            Question.title,
             func.coalesce(sub_counts_subq.c.submission_count, 0).label("submission_count"),
         )
+        .join(Question, Question.id == LabQuestion.question_id)
         .outerjoin(sub_counts_subq, sub_counts_subq.c.question_id == LabQuestion.id)
         .where(LabQuestion.week_id == week.id, LabQuestion.is_published.is_(True))
         .order_by(LabQuestion.sequence_number.asc(), LabQuestion.id.asc())
@@ -166,13 +170,13 @@ def get_student_week_detail(
         questions=[
             StudentQuestionListItem(
                 id=q.id,
-                title=q.title,
+                title=title,
                 points=q.points,
                 sequence_number=q.sequence_number,
                 submitted=sub_count > 0,
                 submission_count=sub_count,
             )
-            for q, sub_count in rows
+            for q, title, sub_count in rows
         ],
     )
 
@@ -203,14 +207,17 @@ def get_student_question_detail(
     prev_id = ordered_q_ids[idx - 1] if idx > 0 else None
     next_id = ordered_q_ids[idx + 1] if idx + 1 < len(ordered_q_ids) else None
 
+    content = db.get_one(Question, question.question_id)
+
     # Only sample test cases are ever exposed to students
     sample_test_cases = db.execute(
         select(QuestionTestCase)
         .where(
-            QuestionTestCase.question_id == question.id,
+            QuestionTestCase.bank_question_id == content.id,
             QuestionTestCase.is_sample.is_(True),
+            QuestionTestCase.status == "approved",
         )
-        .order_by(QuestionTestCase.sequence_number.asc(), QuestionTestCase.id.asc())
+        .order_by(QuestionTestCase.source.desc(), QuestionTestCase.sequence_number.asc(), QuestionTestCase.id.asc())
     ).scalars().all()
 
     submissions = db.execute(
@@ -240,13 +247,13 @@ def get_student_question_detail(
         week_title=week.title,
         lab_id=lab.id,
         lab_name=lab.name,
-        title=question.title,
-        problem_statement=question.problem_statement,
-        input_format=question.input_format,
-        output_format=question.output_format,
-        constraints_text=question.constraints_text,
-        sample_input=question.sample_input,
-        sample_output=question.sample_output,
+        title=content.title,
+        problem_statement=content.problem_statement,
+        input_format=content.input_format,
+        output_format=content.output_format,
+        constraints_text=content.constraints_text,
+        sample_input=sample_test_cases[0].input_data if sample_test_cases else None,
+        sample_output=sample_test_cases[0].expected_output if sample_test_cases else None,
         points=question.points,
         sequence_number=question.sequence_number,
         question_index=idx + 1,
@@ -366,6 +373,9 @@ def save_student_submission(
         status=payload.status,
         execution_result=payload.execution_result,
         submitted_at=now,
+        grading_status=(
+            "queued" if grading_service.get_scoring_tests(db, question.question_id) else None
+        ),
     )
     db.add(submission)
     # Remove the now-superseded draft for this same language so refreshing shows the submission.
@@ -379,4 +389,6 @@ def save_student_submission(
     )
     db.commit()
     db.refresh(submission)
+    if submission.grading_status == "queued":
+        grading_service.worker.enqueue(submission.id)
     return StudentSubmissionItem.model_validate(submission)

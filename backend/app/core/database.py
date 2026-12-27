@@ -11,9 +11,26 @@ class Base(DeclarativeBase):
     pass
 
 
+database_url = settings.sqlalchemy_database_url
+connect_args = (
+    {}
+    if database_url.startswith("sqlite")
+    else {
+        "connect_timeout": 10,
+        "keepalives": 1,
+        "keepalives_idle": 30,
+        "keepalives_interval": 10,
+        "keepalives_count": 3,
+    }
+)
+
 engine = create_engine(
-    settings.sqlalchemy_database_url,
+    database_url,
     pool_pre_ping=True,
+    pool_recycle=300,
+    pool_size=5,
+    max_overflow=5,
+    connect_args=connect_args,
 )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

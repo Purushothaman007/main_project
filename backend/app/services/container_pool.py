@@ -11,6 +11,30 @@ from app.core.config import settings
 from app.core.logging_config import logger
 
 
+def start_idle_container(
+    client: docker.DockerClient, image: str, lifetime: str = "infinity"
+) -> docker.models.containers.Container:
+    """Start a locked-down idle container that code can be exec'd into."""
+    container = client.containers.create(
+        image=image,
+        command=["sleep", lifetime],   # keeps container alive, zero CPU
+        working_dir="/app",
+        network_disabled=True,
+        mem_limit=settings.MEMORY_LIMIT,
+        memswap_limit=settings.MEMORY_LIMIT,  # no swap, or the limit doubles
+        nano_cpus=int(settings.CPU_LIMIT * 1e9),
+        pids_limit=settings.MAX_PIDS,
+        cap_drop=["ALL"],
+        security_opt=["no-new-privileges:true"],
+        user="1000:1000",
+        stdin_open=False,
+        tty=False,
+        detach=True,
+    )
+    container.start()
+    return container
+
+
 class ContainerPool:
     """
     Maintains a queue of pre-warmed, already-started containers for one Docker image.
@@ -121,23 +145,7 @@ class ContainerPool:
 
     def _spawn(self) -> docker.models.containers.Container:
         """Create a new idle container and start it."""
-        container = self._client.containers.create(
-            image=self.image,
-            command=["sleep", "infinity"],   # keeps container alive, zero CPU
-            working_dir="/app",
-            network_disabled=True,
-            mem_limit=settings.MEMORY_LIMIT,
-            nano_cpus=int(settings.CPU_LIMIT * 1e9),
-            pids_limit=settings.MAX_PIDS,
-            cap_drop=["ALL"],
-            security_opt=["no-new-privileges:true"],
-            user="1000:1000",
-            stdin_open=False,
-            tty=False,
-            detach=True,
-        )
-        container.start()
-        return container
+        return start_idle_container(self._client, self.image)
 
 
 # ---------------------------------------------------------------------------
