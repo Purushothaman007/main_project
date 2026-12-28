@@ -281,7 +281,11 @@ export interface GenerationJob {
   model: string | null;
   generator_script: string | null;
   validator_script: string | null;
-  report: { warnings: string[]; counts: Record<string, number> } | null;
+  report: {
+    warnings: string[];
+    counts: Record<string, number>;
+    answer_rule?: { script: string; minimum: number } | null;
+  } | null;
   created_at: string;
   finished_at: string | null;
 }
@@ -293,6 +297,8 @@ export interface GenerationState {
   sample_count: number;
   has_constraints: boolean;
   solution: QuestionSolution | null;
+  /** Python program that accepts any correct answer, or null for an exact match. */
+  checker: string | null;
   job: GenerationJob | null;
   points: number;
   submission_count: number;

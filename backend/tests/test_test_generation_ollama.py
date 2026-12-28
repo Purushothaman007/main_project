@@ -5,6 +5,7 @@
 """
 import json
 import os
+from collections import Counter
 
 import pytest
 
@@ -42,6 +43,41 @@ CASES = {
         ),
         [("madam", "YES"), ("hello", "NO")],
     ),
+    "rotate": (
+        Question(
+            title="Rotate array",
+            problem_statement="Rotate the array to the right by K steps and print it.",
+            input_format="The first line has N. The second line has N space-separated integers. "
+            "The third line has K.",
+            output_format="N space-separated integers.",
+            constraints_text="1 <= N <= 10000\n-1000 <= A[i] <= 1000\n0 <= K <= 100000",
+        ),
+        QuestionSolution(
+            language="python",
+            source_code="n = int(input())\na = input().split()\nk = int(input()) % n\n"
+            "print(*(a[n - k:] + a[:n - k]))",
+        ),
+        [("5\n1 2 3 4 5\n2", "4 5 1 2 3")],
+    ),
+    "two_sum": (
+        Question(
+            title="Two sum",
+            problem_statement="Print the positions (from 0) of the two different elements whose "
+            "sum is the target.",
+            input_format="The first line has N. The second line has N space-separated integers. "
+            "The third line has the target.",
+            output_format="Two positions i j with i < j",
+            constraints_text="2 <= N <= 10000\n-10^8 <= A[i] <= 10^8\n-10^8 <= target <= 10^8\n"
+            "Exactly one valid pair exists.",
+        ),
+        QuestionSolution(
+            language="cpp",
+            source_code="#include <bits/stdc++.h>\nusing namespace std;\nint main(){int n,t;cin>>n;"
+            "vector<int>a(n);for(int&x:a)cin>>x;cin>>t;map<int,int>m;for(int i=0;i<n;i++){"
+            'if(m.count(t-a[i])){cout<<m[t-a[i]]<<" "<<i;return 0;}m[a[i]]=i;}cout<<"-1 -1";}',
+        ),
+        [("4\n2 7 11 15\n9", "0 1")],
+    ),
 }
 
 
@@ -56,6 +92,14 @@ def test_live_generation(name):
     for test in tests:
         print(test.category, repr(test.input_data[:60]), "->", test.expected_output[:40])
     assert len(tests) >= 10
+    if name == "two_sum" and pipeline.counter and not pipeline.has_uncounted_inputs:
+        for test in tests:
+            _, *values, target = map(int, test.input_data.split())
+            seen, pairs = Counter(), 0
+            for value in values:
+                pairs += seen[target - value]
+                seen[value] += 1
+            assert pairs == 1, test.input_data[:200]
     if name == "largest" and not pipeline.needs_attention:
         for test in tests:
             count, *values = map(int, test.input_data.split())

@@ -25,7 +25,7 @@ from app.core.logging_config import logger
 from app.models.question import Question, QuestionSolution
 from app.models.question_test_case import QuestionTestCase
 from app.models.test_generation_job import ACTIVE_JOB_STATUSES, TestGenerationJob
-from app.services import question_service
+from app.services import answer_checker, question_service
 from app.services import test_generation_prompts as prompts
 from app.services.background_worker import BackgroundWorker
 from app.services.ollama_client import LLMResponseError, LLMUnavailableError, chat_json
@@ -34,6 +34,8 @@ from app.services.sandbox_session import CompilationError, RunResult, SandboxSes
 MIN_TESTS = 20
 MAX_TESTS = 30
 MAX_SCRIPT_RETRIES = 2
+# When inputs may have one answer only, the scripts are harder to write, so start over if needed.
+ONE_ANSWER_ROUNDS = 3
 # Above this share of identical expected outputs, the teacher gets a warning.
 MAX_SAME_OUTPUT_SHARE = 0.75
 PARALLEL_RUNS = 4  # containers that run the teacher's code at the same time
@@ -81,12 +83,15 @@ class Report:
     counts: Counter = field(default_factory=Counter)
     # Set when the constraint checker passed every check, so a later run can reuse it.
     validator_key: str | None = None
+    # Script that counts correct answers, when the constraints allow only one.
+    answer_rule: dict | None = None
 
     def as_dict(self) -> dict:
         return {
             "warnings": self.warnings,
             "counts": dict(self.counts),
             "validator_key": self.validator_key,
+            "answer_rule": self.answer_rule,
         }
 
 
@@ -177,8 +182,95 @@ def _preview(text: str, limit: int = 300) -> str:
 
 
 def _line_lengths(text: str) -> str:
-    lengths = [f"{len(line)} characters" for line in text.rstrip("\n").split("\n")]
+    """Characters and values per line. "100 characters" alone hides that "999..." is one value."""
+    lengths = [
+        f"{len(line)} characters in {len(line.split())} value(s)"
+        for line in text.rstrip("\n").split("\n")
+    ]
     return ", ".join(lengths[:5]) + (", ..." if len(lengths) > 5 else "")
+
+
+def match_sample_spacing(text: str, samples: list[str]) -> str:
+    """Write runs of one-character values with or without spaces, as the samples do.
+
+    Small models return "999" where the samples have "9 9 9", or the other way round. Lines
+    where the samples do not settle the question stay as they are.
+    """
+    lines = text.splitlines()
+    rows = [sample.splitlines() for sample in samples]
+    if not rows or any(len(row) != len(lines) for row in rows):
+        return text
+    for index, line in enumerate(lines):
+        values = line.split()
+        shown = [row[index].split() for row in rows]
+        spaced = any(len(v) > 1 for v in shown) and all(len(x) == 1 for v in shown for x in v)
+        joined = all(len(v) == 1 for v in shown) and any(len(v[0]) > 1 for v in shown)
+        if spaced and len(values) == 1:
+            lines[index] = " ".join(values[0])
+        elif joined and len(values) > 1 and all(len(value) == 1 for value in values):
+            lines[index] = "".join(values)
+    return normalize_input("\n".join(lines))
+
+
+def _split_by_counts(values: list[str], samples: list[list[list[str]]]) -> list[str] | None:
+    """Put the values on lines, reading the length of each line from a count such as N.
+
+    `samples` has the values of each line of each sample. A line whose length equals an earlier
+    value in every sample has that value as its count. Returns None if the values do not fit.
+    """
+    lines: list[list[str]] = []
+    count_rows: list[int] = []  # lines of a fixed length, which can hold counts
+    start = 0
+    for index in range(len(samples[0])):
+        lengths = [len(sample[index]) for sample in samples]
+        source = None
+        if set(lengths) != {1}:
+            source = next(
+                (
+                    (row, column)
+                    for row in reversed(count_rows)
+                    for column in range(len(samples[0][row]))
+                    if all(s[row][column] == str(n) for s, n in zip(samples, lengths))
+                ),
+                None,
+            )
+        if source:
+            count = lines[source[0]][source[1]]
+            if not (count.isascii() and count.isdigit()):
+                return None
+            length = int(count)
+        elif len(set(lengths)) == 1:
+            length = lengths[0]
+            count_rows.append(index)
+        else:
+            return None
+        lines.append(values[start : start + length])
+        if len(lines[-1]) != length:
+            return None
+        start += length
+    return [" ".join(line) for line in lines] if start == len(values) else None
+
+
+def arrange_like_samples(text: str, samples: list[str]) -> list[str]:
+    """Versions of the text that have as many lines as the samples, the best guess first.
+
+    Small models often put every value of a row on its own line.
+    """
+    rows = [[line.split() for line in sample.splitlines()] for sample in samples]
+    lines = text.splitlines()
+    if not rows or not rows[0] or any(len(row) != len(rows[0]) for row in rows):
+        return []
+    size = len(rows[0])
+    if len(lines) == size:
+        return []
+    versions = [_split_by_counts(text.split(), rows)]
+    if len(lines) > size:
+        # Without a count, assume that a single row was split up.
+        long_rows = [i for i in range(size) if any(len(row[i]) > 1 for row in rows)]
+        for index in dict.fromkeys([*long_rows, size - 1]):
+            end = len(lines) - (size - 1 - index)
+            versions.append([*lines[:index], " ".join(lines[index:end]), *lines[end:]])
+    return list(dict.fromkeys(normalize_input("\n".join(v)) for v in versions if v))
 
 
 def _describe_failure(result: RunResult) -> str:
@@ -214,6 +306,23 @@ def validate_inputs(validator_script: str, inputs: list[str]) -> list[str | None
     return _run_harness(
         prompts.VALIDATOR_HARNESS, {"script": validator_script, "inputs": texts}
     )
+
+
+def count_answers(counter_script: str, inputs: list[str]) -> list[dict]:
+    """Return {"count": ...} or {"error": ...} for each input."""
+    if not inputs:
+        return []
+    texts = [text.rstrip("\n") for text in inputs]
+    return _run_harness(prompts.COUNTER_HARNESS, {"script": counter_script, "inputs": texts})
+
+
+def answer_count_problem(result: dict, minimum: int) -> str | None:
+    """Why an input breaks the one-answer rule, or None if it does not or is not known."""
+    count = result.get("count")
+    if count is None or minimum <= count <= 1:
+        return None
+    allowed = "exactly one" if minimum else "at most one"
+    return f"This input has {count} correct answers, but the constraints allow {allowed}."
 
 
 def _generate_inputs(generator_script: str, seed: int) -> list[dict[str, str]]:
@@ -317,7 +426,9 @@ def compute_expected_output(program: SandboxSession, input_data: str) -> str:
     return output
 
 
-def _check_samples(program: SandboxSession, samples: list[tuple[str, str]]) -> None:
+def _check_samples(
+    program: SandboxSession, samples: list[tuple[str, str]], checker: str | None = None
+) -> None:
     for index, (input_data, expected) in enumerate(samples, start=1):
         result = program.run(normalize_input(input_data))
         if not result.ok:
@@ -326,6 +437,11 @@ def _check_samples(program: SandboxSession, samples: list[tuple[str, str]]) -> N
             )
         actual = normalize_output(result.stdout)
         if actual != normalize_output(expected):
+            answer = answer_checker.Answer(
+                normalize_input(input_data), normalize_output(expected), actual
+            )
+            if checker and answer_checker.judge(checker, [answer]) == [True]:
+                continue  # another correct answer
             raise PipelineStop(
                 f"Your code does not match sample {index}.\n"
                 f"Input:\n{_preview(input_data)}\n\n"
@@ -345,20 +461,30 @@ class Pipeline:
         seed: int,
         on_progress: Callable[..., None],
         known_validators: dict[str, str] | None = None,
+        checker: str | None = None,
     ):
+        self.checker = checker
+        self.answer_rule = prompts.find_answer_rule(question.constraints_text or "")
+        self.counter: str | None = None  # set when the constraints allow only one answer
         self.solution = solution
         self.samples = samples
         self.seed = seed
         self.on_progress = on_progress
         self.report = Report()
         self.needs_attention = False
+        self.has_uncounted_inputs = False
         self.sample_inputs = [normalize_input(text) for text, _ in samples]
         self.probes = out_of_range_probes(
             question.constraints_text or "", question.input_format or "", self.sample_inputs
         )
         self.shown_samples = shown_samples = [text.rstrip() for text in self.sample_inputs]
         self.description = prompts.describe_question(question, shown_samples, solution)
-        self.input_description = prompts.describe_input(question, shown_samples)
+        # The validator checks only the format. Counting answers has its own script.
+        self.input_description = prompts.describe_input(
+            question,
+            shown_samples,
+            self.answer_rule.other_constraints if self.answer_rule else question.constraints_text,
+        )
         self.validator_task = prompts.validator_task(shown_samples)
         # Earlier checkers by key. The key changes when anything the checker depends on changes.
         self.known_validators = known_validators or {}
@@ -372,30 +498,41 @@ class Pipeline:
             with ProgramPool(
                 self.solution.language, self.solution.source_code, PARALLEL_RUNS
             ) as program:
-                _check_samples(program, self.samples)
+                _check_samples(program, self.samples, self.checker)
                 validator = self._write_validator(program)
                 self.on_progress(validator_script=validator)
+                self._write_counter()
                 edge = self._write_edge_inputs(validator)
                 generated = self._write_generator(validator)
                 return self._build_tests(program, validator, edge, generated)
         except CompilationError as exc:
             raise PipelineStop(f"Your code does not compile:\n{_preview(str(exc), 2000)}") from exc
+        except answer_checker.CheckerError as exc:
+            raise PipelineStop(f"Your answer checker does not work: {exc}") from exc
 
-    def _ask(self, description: str, task: str, reply_model, check: Callable):
-        """Ask the LLM, check the reply, and send errors back for at most two retries."""
+    def _ask(
+        self, description: str, task: str, reply_model, check: Callable, rounds: int = 1
+    ):
+        """Ask the LLM, check the reply, and send errors back for at most two retries.
+
+        Each further round starts over without the failed replies, which often works better.
+        """
         messages = [
             {"role": "system", "content": prompts.SYSTEM_PROMPT},
             {"role": "user", "content": f"{description}\n\n{task}"},
         ]
         error = ""
-        for attempt in range(MAX_SCRIPT_RETRIES + 1):
+        for number in range(rounds * (MAX_SCRIPT_RETRIES + 1)):
+            round_number, attempt = divmod(number, MAX_SCRIPT_RETRIES + 1)
+            if attempt == 0:
+                messages = messages[:2]
             reply = None
             started = time.monotonic()
             try:
                 reply = chat_json(
                     messages,
                     reply_model,
-                    seed=self.seed + attempt,
+                    seed=self.seed + 100 * round_number + attempt,
                     # At a low temperature the model repeats the same mistake word for word.
                     temperature=0.2 + 0.3 * attempt,
                 )
@@ -403,7 +540,7 @@ class Pipeline:
                 return check(reply)
             except (LLMResponseError, ScriptError) as exc:
                 error = str(exc)
-                logger.info(f"[TestGen] Attempt {attempt + 1} rejected: {_preview(error)}")
+                logger.info(f"[TestGen] Attempt {number + 1} rejected: {_preview(error)}")
             # Keep only the latest failed attempt so the prompt stays small.
             messages = messages[:2]
             if reply is not None:
@@ -519,6 +656,64 @@ class Pipeline:
             )
         return script
 
+    def _write_counter(self) -> None:
+        """When the constraints allow one answer only, get a script that counts the answers."""
+        rule = self.answer_rule
+        if rule is None:
+            return
+        self.on_progress(step="Writing an answer counter")
+
+        def check(reply: prompts.ScriptReply) -> str:
+            for sample, result in zip(
+                self.sample_inputs, count_answers(reply.script, self.sample_inputs)
+            ):
+                if "error" in result:
+                    raise ScriptError(
+                        f"count_answers() failed on this sample input:\n{_preview(sample)}\n"
+                        f"Problem: {result['error']}"
+                    )
+                if answer_count_problem(result, rule.minimum):
+                    raise ScriptError(
+                        f"count_answers() returned {result['count']} for this official sample "
+                        f"input, which has {rule.text} correct answer:\n{_preview(sample)}"
+                    )
+            return reply.script
+
+        try:
+            self.counter = self._ask(
+                self.description,
+                prompts.counter_task(self.shown_samples),
+                prompts.ScriptReply,
+                check,
+                rounds=ONE_ANSWER_ROUNDS,
+            )
+        except ScriptError as exc:
+            self._flag(
+                "The AI could not write a script that counts the correct answers, so some inputs "
+                f"may have more than one. Check the inputs before you approve. Last error: {exc}"
+            )
+            return
+        self.report.answer_rule = {"script": self.counter, "minimum": rule.minimum}
+
+    def _check_answer_counts(self, texts: list[str], reasons: list[str | None]) -> None:
+        """Reject, in place, valid inputs that have several correct answers."""
+        indexes = [index for index, reason in enumerate(reasons) if reason is None]
+        if self.counter is None or self.answer_rule is None or not indexes:
+            return
+        try:
+            results = count_answers(self.counter, [texts[index] for index in indexes])
+        except ScriptError as exc:
+            results = [{"error": str(exc)}] * len(indexes)
+        for index, result in zip(indexes, results):
+            reasons[index] = answer_count_problem(result, self.answer_rule.minimum)
+        errors = [result["error"] for result in results if "error" in result]
+        if errors and not self.has_uncounted_inputs:
+            self.has_uncounted_inputs = True
+            self._flag(
+                "The correct answers of some inputs could not be counted, so they may have more "
+                f"than one. Check the largest inputs before you approve. Problem: {errors[0]}"
+            )
+
     def _usable_inputs(
         self, validator: str, reply: prompts.EdgeInputsReply
     ) -> list[Candidate]:
@@ -550,7 +745,7 @@ class Pipeline:
         try:
             return self._ask(
                 self.description,
-                prompts.EDGE_TASK,
+                prompts.EDGE_TASK + prompts.one_answer_hint(self.answer_rule),
                 prompts.EdgeInputsReply,
                 lambda reply: self._usable_inputs(validator, reply),
             )
@@ -604,7 +799,7 @@ class Pipeline:
             examples = [_preview(t.input_data, 100) for t in tests if t.expected_output == common]
             task = prompts.CONTRAST_TASK.format(
                 output=_preview(common, 100), inputs="\n---\n".join(examples[:3])
-            )
+            ) + prompts.one_answer_hint(self.answer_rule)
             seen = seen | {test.input_data for test in extra}
             try:
                 extra += self._ask(self.description, task, prompts.EdgeInputsReply, check)
@@ -625,6 +820,7 @@ class Pipeline:
 
         best: list[Candidate] = []
         best_script: str | None = None
+        kept: dict[str, Candidate] = {}  # valid inputs of all attempts
 
         def check(reply: prompts.ScriptReply) -> None:
             nonlocal best, best_script
@@ -640,8 +836,14 @@ class Pipeline:
                 if "error" in result
             }
             reasons = self._validate(validator, [c.input_data for c in produced])
+            self._repair_spacing(validator, produced, reasons)
             self._repair_lines(validator, produced, reasons)
             valid = [c for c, reason in zip(produced, reasons) if reason is None]
+            for candidate in valid:
+                kept.setdefault(candidate.input_data, candidate)
+            if self.counter and self._covers_everything(list(kept.values())):
+                best, best_script = list(kept.values()), reply.script
+                return
             if len({c.input_data for c in valid}) > len({c.input_data for c in best}):
                 best, best_script = valid, reply.script
             self._check_generator_coverage(produced, reasons, crashes)
@@ -652,49 +854,86 @@ class Pipeline:
             max_bytes=settings.MAX_STDIN_SIZE_BYTES,
             example=prompts.generator_example(self.shown_samples),
         )
+        if self.answer_rule:
+            task += prompts.ONE_ANSWER_EXAMPLE.format(allowed=self.answer_rule.text)
+        rounds = ONE_ANSWER_ROUNDS if self.counter else 1
         try:
-            self._ask(self.description, task, prompts.ScriptReply, check)
+            self._ask(self.description, task, prompts.ScriptReply, check, rounds)
         except ScriptError as exc:
-            kept = f"{len(best)} valid inputs were kept. " if best else ""
+            if self.counter:  # few inputs have one answer only, so use every one that was found
+                best = list(kept.values())
+            count = f"{len(best)} valid inputs were kept. " if best else ""
             self._flag(
-                f"The AI could not write a fully working input generator. {kept}Last error: {exc}"
+                f"The AI could not write a fully working input generator. {count}Last error: {exc}"
             )
         self.on_progress(generator_script=best_script)
-        self.report.counts["invalid_removed"] += len(GENERATOR_PLAN) - len(best)
+        self.report.counts["invalid_removed"] += max(0, len(GENERATOR_PLAN) - len(best))
         return best
+
+    @staticmethod
+    def _covers_everything(candidates: list[Candidate]) -> bool:
+        """Whether valid inputs of several attempts together are as good as one full set."""
+        longest = {
+            category: max(
+                (len(c.input_data) for c in candidates if c.category == category), default=0
+            )
+            for category in prompts.CATEGORIES
+        }
+        return (
+            len(candidates) >= MIN_TESTS
+            and all(longest.values())
+            and longest["maximum"] * 2 >= longest["random"]
+        )
+
+    def _repair_spacing(
+        self, validator: str, produced: list[Candidate], reasons: list[str | None]
+    ) -> None:
+        """Repair, in place, rejected inputs that only miss the spaces the samples have."""
+        repaired: dict[int, str] = {}
+        for index, (candidate, reason) in enumerate(zip(produced, reasons)):
+            if reason is not None:
+                text = match_sample_spacing(candidate.input_data, self.sample_inputs)
+                if text != candidate.input_data:
+                    repaired[index] = text
+        if not repaired:
+            return
+        for index, verdict in zip(repaired, self._validate(validator, list(repaired.values()))):
+            if verdict is None:
+                produced[index] = Candidate(produced[index].category, repaired[index])
+                reasons[index] = None
 
     def _repair_lines(
         self, validator: str, produced: list[Candidate], reasons: list[str | None]
     ) -> None:
-        """Repair, in place, rejected inputs that have more lines than every sample.
+        """Repair, in place, rejected inputs that have another number of lines than the samples.
 
-        Small models make two mistakes with the list of lines. They return several inputs at
-        once, so cut the text into inputs and keep one, provided that all are valid. Or they put
-        each value of the last row on its own line, so join those lines.
+        Small models make two mistakes with the list of lines. They put each value of a row on
+        its own line, so join those lines. Or they return several inputs at once, so cut the
+        text into inputs and keep one, provided that all are valid.
         """
         line_counts = {len(sample.splitlines()) for sample in self.sample_inputs}
         if len(line_counts) != 1 or 0 in line_counts:
             return
         size = line_counts.pop()
         batches: dict[int, list[str]] = {}
-        joined: dict[int, str] = {}
+        arranged: dict[int, list[str]] = {}
         for index, (candidate, reason) in enumerate(zip(produced, reasons)):
             lines = candidate.input_data.splitlines()
-            if reason is None or len(lines) <= size:
+            if reason is None:
                 continue
-            joined[index] = normalize_input(
-                "\n".join([*lines[: size - 1], " ".join(lines[size - 1 :])])
-            )
-            if len(lines) % size == 0:
+            arranged[index] = arrange_like_samples(candidate.input_data, self.sample_inputs)
+            if len(lines) > size and len(lines) % size == 0:
                 batches[index] = [
                     normalize_input("\n".join(lines[start : start + size]))
                     for start in range(0, min(len(lines), size * MAX_BATCH_PIECES), size)
                 ]
-        if not joined:
-            return
-        for index, verdict in zip(joined, self._validate(validator, list(joined.values()))):
-            if verdict is None:
-                produced[index] = Candidate(produced[index].category, joined[index])
+        verdicts = iter(
+            self._validate(validator, [text for texts in arranged.values() for text in texts])
+        )
+        for index, texts in arranged.items():
+            valid = [text for text in texts if next(verdicts) is None]
+            if valid:
+                produced[index] = Candidate(produced[index].category, valid[0])
                 reasons[index] = None
                 batches.pop(index, None)
         if not batches:
@@ -727,7 +966,8 @@ class Pipeline:
                 raise ScriptError(
                     f'generate(rng, "{category}") returned an invalid input:\n'
                     f"{_preview(candidate.input_data)}\nProblem: {reason}\n"
-                    f"Its lines have these lengths: {_line_lengths(candidate.input_data)}"
+                    f"Its lines have these lengths: {_line_lengths(candidate.input_data)}\n"
+                    "Separate the values in a line exactly as the samples do."
                 )
             longest[category] = max(len(c.input_data) for c, r in group if r is None)
         if longest["maximum"] * 2 < longest["random"]:
@@ -767,16 +1007,49 @@ class Pipeline:
         reasons = self._validate(validator, list(texts))
         return [text for text, reason in zip(texts, reasons) if reason is None]
 
+    def _varied_numbers(self, validator: str, known: list[str], seen: set[str]) -> list[str]:
+        """New valid inputs made by reordering the values of a line and changing one of them.
+
+        Most changes break the one-answer rule, so this needs the answer counter.
+        """
+        sources = [
+            text for text in dict.fromkeys(known)
+            if len(text) <= 1000 and any(len(line.split()) > 2 for line in text.splitlines())
+        ]
+        rng = random.Random(self.seed)
+        texts: dict[str, None] = {}
+        for index in range(MAX_TESTS * 5 if sources else 0):
+            lines = sources[index % len(sources)].splitlines()
+            for row, line in enumerate(lines):
+                values = line.split()
+                if len(values) < 3 or not all(_INTEGER_TOKEN.fullmatch(v) for v in values):
+                    continue
+                numbers = [int(value) for value in values]
+                rng.shuffle(numbers)
+                largest = max(1, *map(abs, numbers))
+                numbers[rng.randrange(len(numbers))] = rng.randint(min(0, *numbers), largest)
+                lines[row] = " ".join(map(str, numbers))
+            text = normalize_input("\n".join(lines))
+            if text not in seen:
+                texts[text] = None
+        if not texts:
+            return []
+        reasons = self._validate(validator, list(texts))
+        return [text for text, reason in zip(texts, reasons) if reason is None]
+
     def _top_up(
         self, program: SandboxSession, validator: str, tests: list[AcceptedTest], seen: set[str]
     ) -> list[AcceptedTest]:
-        """Fill up to MIN_TESTS by shuffling the characters of known text inputs."""
+        """Fill up to MIN_TESTS with variations of known inputs."""
         needed = MIN_TESTS - len(tests)
         if needed <= 0:
             return tests
         known = self.sample_inputs + [test.input_data for test in tests]
         # A few more than needed, in case the program fails on some.
-        texts = self._shuffled_inputs(validator, known, seen)[: needed + 5]
+        texts = self._shuffled_inputs(validator, known, seen)
+        if not texts and self.counter:
+            texts = self._varied_numbers(validator, known, seen)
+        texts = texts[: needed + 5]
         extra = [
             AcceptedTest("random", text, output)
             for text, output in zip(texts, compute_expected_outputs(program, texts))
@@ -786,7 +1059,7 @@ class Pipeline:
         if extra:
             self.report.warnings.append(
                 f"The AI wrote too few different inputs, so {len(extra)} random tests were made by "
-                "shuffling the characters of other inputs."
+                "changing and reordering the values of other inputs."
             )
         return tests + extra
 
@@ -800,10 +1073,12 @@ class Pipeline:
             raise PipelineStop(
                 f"The constraint checker stopped working. {exc}", status="needs_attention"
             ) from exc
-        return [
+        reasons = [
             next(verdicts) if ok else "Too large, or contains characters that cannot be stored."
             for ok in storable
         ]
+        self._check_answer_counts(texts, reasons)
+        return reasons
 
     def _build_tests(
         self,
@@ -868,6 +1143,17 @@ class Pipeline:
                 self.report.warnings.append(
                     f"{count} of {len(tests)} tests have the same expected output "
                     f'("{_preview(output, 40)}"). Edit some inputs to cover other answers.'
+                )
+        if self.checker and tests:
+            rejected = answer_checker.rejected_outputs(
+                self.checker, [(test.input_data, test.expected_output) for test in tests]
+            )
+            if rejected:
+                text, reason = rejected[0]
+                self._flag(
+                    f"Your answer checker does not accept your own code's output for "
+                    f"{len(rejected)} test(s). Fix one of them. First input:\n{_preview(text)}\n"
+                    f"Problem: {reason}"
                 )
         missing = set(prompts.CATEGORIES) - {test.category for test in tests}
         if missing:
@@ -959,6 +1245,7 @@ def run_job(job_id: int) -> None:
                 )
                 if report and report.get("validator_key")
             }
+            checker = question_service.get_checker(db, job.question_id)
             pipeline = Pipeline(
                 question,
                 solution,
@@ -966,6 +1253,7 @@ def run_job(job_id: int) -> None:
                 job.seed,
                 on_progress=lambda **values: _update_job(job_id, **values),
                 known_validators=known_validators,
+                checker=checker,
             )
             db.expunge_all()  # no connection is held while the LLM works
 

@@ -78,7 +78,7 @@ def _get_published_question(
     if question is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Question not found.",
+            detail="This question is not available. Your teacher may have paused it.",
         )
     return lab, week, question
 

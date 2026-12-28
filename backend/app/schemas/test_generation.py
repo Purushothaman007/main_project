@@ -40,6 +40,12 @@ class SolutionRequest(BaseModel):
         return value
 
 
+class CheckerRequest(SolutionRequest):
+    """A Python program that defines check(input_text, expected, actual)."""
+
+    language: Literal["python"] = "python"
+
+
 class SolutionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -85,6 +91,8 @@ class GenerationStateResponse(BaseModel):
     sample_count: int
     has_constraints: bool
     solution: SolutionResponse | None
+    # Program that accepts any correct answer. None means an exact match is needed.
+    checker: str | None
     job: GenerationJobResponse | None
     points: int
     submission_count: int

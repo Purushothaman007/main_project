@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Code2,
+  Download,
   Loader2,
   Play,
   Save,
@@ -30,6 +31,7 @@ import {
   SupportedLanguage,
 } from '../types/weeklyLab';
 import { AIHintChatbot, HintRequestPayload } from './AIHintChatbot';
+import { PanelResizeHandle } from './PanelResizeHandle';
 import { isBeingGraded } from './SubmissionScore';
 import { QuestionDescriptionPanel } from './QuestionDescriptionPanel';
 import { StudyMaterialsPanel } from './StudyMaterialsPanel';
@@ -75,19 +77,76 @@ const STARTER_CODE: Record<SupportedLanguage, string> = {
   cpp: '#include <iostream>\nusing namespace std;\n\nint main() {\n    // Write your C++ solution here\n    return 0;\n}\n',
 };
 
+/** Java files must be named after their public class, so read it from the code. */
+const buildDownloadName = (
+  title: string,
+  language: SupportedLanguage,
+  code: string
+): string => {
+  if (language === 'java') {
+    const publicClass = code.match(
+      /^\s*public\s+(?:(?:final|abstract)\s+)?class\s+([A-Za-z_$][\w$]*)/m
+    );
+    return `${publicClass?.[1] ?? 'Main'}.java`;
+  }
+  const slug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return `${slug || 'solution'}.${language === 'python' ? 'py' : 'cpp'}`;
+};
+
+const downloadTextFile = (fileName: string, content: string) => {
+  const url = URL.createObjectURL(new Blob([content], { type: 'text/plain' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  link.click();
+  // Give the browser time to start the download before the URL goes away.
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+const LAYOUT_STORAGE_KEY = 'student-workspace-layout';
+
+interface WorkspaceLayout {
+  isDescriptionMinimized: boolean;
+  isHintMinimized: boolean;
+  /** Hint panel width as a percentage of the workspace. */
+  hintWidth: number;
+}
+
+const DEFAULT_LAYOUT: WorkspaceLayout = {
+  isDescriptionMinimized: false,
+  isHintMinimized: false,
+  hintWidth: 29,
+};
+
+const loadWorkspaceLayout = (): WorkspaceLayout => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LAYOUT_STORAGE_KEY) ?? '{}');
+    return {
+      isDescriptionMinimized: saved.isDescriptionMinimized === true,
+      isHintMinimized: saved.isHintMinimized === true,
+      hintWidth:
+        saved.hintWidth > 0 && saved.hintWidth < 100
+          ? Number(saved.hintWidth)
+          : DEFAULT_LAYOUT.hintWidth,
+    };
+  } catch {
+    return DEFAULT_LAYOUT;
+  }
+};
+
 /**
  * Applies client-side copy, cut, paste, and context menu restrictions
  * to a Weekly Assignment Monaco editor instance.
  * Note: Client-side restrictions are not foolproof security controls.
+ *
+ * Do not use editor.addCommand here: Monaco applies it to every editor on the
+ * page, so it would also block copy and paste in the teacher's editors.
  */
 const applyWeeklyAssignmentEditorRestrictions: OnMount = (editor, monaco) => {
-  // 1. Override Monaco clipboard commands (Ctrl/Cmd + C, V, X)
-  const noop = () => {};
-  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyC, noop);
-  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyV, noop);
-  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyX, noop);
-
-  // 2. Intercept matching keydown events before the browser fires native clipboard actions
+  // 1. Stop the shortcuts before Monaco or the browser acts on them
   const keyDownDisposable = editor.onKeyDown((e) => {
     const hasPrimaryModifier = e.ctrlKey || e.metaKey;
     if (!hasPrimaryModifier || e.altKey) {
@@ -104,7 +163,7 @@ const applyWeeklyAssignmentEditorRestrictions: OnMount = (editor, monaco) => {
     }
   });
 
-  // 3. Block native clipboard & context menu events inside the editor DOM node
+  // 2. Block native clipboard & context menu events inside the editor DOM node
   const domNode = editor.getDomNode();
   const blockEvent = (event: Event) => {
     event.preventDefault();
@@ -329,7 +388,7 @@ export const StudentWeekDetailPage: React.FC<{
               {week.questions.length === 0 ? (
                 <div className="status-box">
                   <p className="status-box-text">
-                    No published questions in this week yet.
+                    No questions are open in this week right now.
                   </p>
                 </div>
               ) : (
@@ -405,6 +464,19 @@ export const StudentQuestionEditorPage: React.FC<{
   const [isSaving, setIsSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+
+  // Panel sizes, remembered in this browser across questions and visits
+  const [layout, setLayout] = useState(loadWorkspaceLayout);
+  const updateLayout = (changes: Partial<WorkspaceLayout>) =>
+    setLayout((prev) => ({ ...prev, ...changes }));
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(layout));
+    } catch {
+      // Storage may be blocked or full; the layout still works for this visit.
+    }
+  }, [layout]);
 
   // Draft autosave status & race-free refs
   const [draftStatus, setDraftStatus] = useState<DraftSaveStatus>('idle');
@@ -1117,7 +1189,12 @@ export const StudentQuestionEditorPage: React.FC<{
   }
 
   return (
-    <div className="ws-grid">
+    <div
+      className={`ws-grid ${
+        layout.isDescriptionMinimized ? 'is-left-minimized' : ''
+      } ${layout.isHintMinimized ? 'is-right-minimized' : ''}`}
+      style={{ '--ws-hint-width': `${layout.hintWidth}%` } as React.CSSProperties}
+    >
       {/* Left Panel — Question Description */}
       <QuestionDescriptionPanel
         key={question.id}
@@ -1132,6 +1209,10 @@ export const StudentQuestionEditorPage: React.FC<{
         }
         onLoadSubmission={handleLoadSubmission}
         onUseSampleInput={(sampleInput) => setStdin(sampleInput)}
+        isMinimized={layout.isDescriptionMinimized}
+        onMinimizedChange={(isDescriptionMinimized) =>
+          updateLayout({ isDescriptionMinimized })
+        }
       />
 
       {/* Center Panel — Code Editor */}
@@ -1202,6 +1283,21 @@ export const StudentQuestionEditorPage: React.FC<{
           </div>
 
           <div className="ws-editor-toolbar-actions">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm ws-action-btn"
+              onClick={() =>
+                downloadTextFile(
+                  buildDownloadName(question.title, language, currentCode),
+                  currentCode
+                )
+              }
+              title="Download code"
+              aria-label="Download code"
+            >
+              <Download size={13} aria-hidden="true" />
+              <span className="ws-download-label">Download</span>
+            </button>
             <button
               type="button"
               className="btn btn-secondary btn-sm ws-action-btn"
@@ -1339,12 +1435,23 @@ export const StudentQuestionEditorPage: React.FC<{
         </div>
       </section>
 
+      {!layout.isHintMinimized && (
+        <PanelResizeHandle
+          label="Resize AI Assistant"
+          width={layout.hintWidth}
+          onResize={(hintWidth) => updateLayout({ hintWidth })}
+          onReset={() => updateLayout({ hintWidth: DEFAULT_LAYOUT.hintWidth })}
+        />
+      )}
+
       {/* Right Panel — AI Hint Chatbot */}
       <AIHintChatbot
         questionId={question.id}
         questionTitle={question.title}
         language={language}
         onRequestHint={handleRequestHint}
+        isMinimized={layout.isHintMinimized}
+        onMinimizedChange={(isHintMinimized) => updateLayout({ isHintMinimized })}
       />
     </div>
   );

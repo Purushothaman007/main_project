@@ -11,7 +11,7 @@ from app.core.logging_config import logger
 from app.models.code_submission import CodeSubmission
 from app.models.lab_question import LabQuestion
 from app.models.question_test_case import QuestionTestCase
-from app.services import question_service
+from app.services import answer_checker, question_service
 from app.services.background_worker import BackgroundWorker
 from app.services.sandbox_session import CompilationError, SandboxSession
 from app.services.test_generation_service import normalize_input, normalize_output
@@ -37,21 +37,41 @@ def get_scoring_tests(db: Session, question_id: int) -> list[QuestionTestCase]:
     )
 
 
-def run_tests(language: str, source_code: str, tests: list[QuestionTestCase]) -> list[str]:
-    """Return one outcome per test: "passed", "wrong answer", or why the program failed."""
+def run_tests(
+    language: str,
+    source_code: str,
+    tests: list[QuestionTestCase],
+    checker: str | None = None,
+) -> list[str]:
+    """Return one outcome per test: "passed", "wrong answer", or why the program failed.
+
+    An output that differs from the expected one can still pass if the checker accepts it.
+    """
     outcomes: list[str] = []
+    different: dict[int, answer_checker.Answer] = {}
     try:
         with SandboxSession(language, source_code) as program:
-            for test in tests:
-                result = program.run(normalize_input(test.input_data))
+            for index, test in enumerate(tests):
+                input_data = normalize_input(test.input_data)
+                result = program.run(input_data)
                 if not result.ok:
                     outcomes.append(result.status.value.replace("_", " ").lower())
                 elif normalize_output(result.stdout) == normalize_output(test.expected_output):
                     outcomes.append("passed")
                 else:
                     outcomes.append("wrong answer")
+                    different[index] = answer_checker.Answer(
+                        input_data,
+                        normalize_output(test.expected_output),
+                        normalize_output(result.stdout),
+                    )
     except CompilationError:
         return ["compilation error"] * len(tests)
+    if checker and different:
+        verdicts = answer_checker.judge(checker, list(different.values()))
+        for index, verdict in zip(different, verdicts, strict=True):
+            if verdict is True:  # a crash on a badly formed answer means it is wrong
+                outcomes[index] = "passed"
     return outcomes
 
 
@@ -94,11 +114,12 @@ def grade_submission(submission_id: int) -> None:
             db.commit()
             slot = db.get_one(LabQuestion, submission.question_id)
             tests = get_scoring_tests(db, slot.question_id)
+            checker = question_service.get_checker(db, slot.question_id)
             max_score = slot.points
             language, source_code = submission.language, submission.source_code
             db.expunge_all()  # no connection is held while student code runs
 
-        outcomes = run_tests(language, source_code, tests)
+        outcomes = run_tests(language, source_code, tests, checker)
         score, report = build_report(tests, outcomes, max_score)
         values = {
             "grading_status": "done",

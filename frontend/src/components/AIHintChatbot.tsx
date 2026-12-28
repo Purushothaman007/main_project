@@ -1,4 +1,10 @@
-import { Send, Sparkles, Trash2 } from 'lucide-react';
+import {
+  PanelRightClose,
+  PanelRightOpen,
+  Send,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { SupportedLanguage } from '../types/weeklyLab';
 
@@ -26,6 +32,9 @@ export interface AIHintChatbotProps {
    * hint-generation service to replace the local placeholder responses.
    */
   onRequestHint?: (payload: HintRequestPayload) => Promise<string>;
+  /** The chat stays mounted while minimized, so its messages are kept. */
+  isMinimized: boolean;
+  onMinimizedChange: (isMinimized: boolean) => void;
 }
 
 const WELCOME_MESSAGE =
@@ -158,6 +167,8 @@ export const AIHintChatbot: React.FC<AIHintChatbotProps> = ({
   questionTitle,
   language,
   onRequestHint,
+  isMinimized,
+  onMinimizedChange,
 }) => {
   const [messagesByQuestion, setMessagesByQuestion] = useState<
     Record<number, HintMessage[]>
@@ -175,7 +186,7 @@ export const AIHintChatbot: React.FC<AIHintChatbotProps> = ({
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, isResponding, questionId]);
+  }, [messages.length, isResponding, questionId, isMinimized]);
 
   useEffect(() => {
     return () => {
@@ -290,6 +301,33 @@ export const AIHintChatbot: React.FC<AIHintChatbotProps> = ({
     textareaRef.current?.focus();
   };
 
+  if (isMinimized) {
+    return (
+      <aside
+        className="ws-panel ws-panel-right ws-panel-strip"
+        aria-label="AI Hint Assistant (minimized)"
+      >
+        <button
+          type="button"
+          className="ws-strip-btn"
+          onClick={() => onMinimizedChange(false)}
+          title="Expand AI Assistant"
+          aria-label="Expand AI Assistant"
+        >
+          <PanelRightOpen size={16} />
+        </button>
+        <button
+          type="button"
+          className="ws-strip-btn"
+          onClick={() => onMinimizedChange(false)}
+        >
+          <Sparkles size={14} aria-hidden="true" />
+          <span>AI Assistant</span>
+        </button>
+      </aside>
+    );
+  }
+
   return (
     <aside className="ws-panel ws-panel-right" aria-label="AI Hint Assistant">
       {/* Header */}
@@ -307,17 +345,28 @@ export const AIHintChatbot: React.FC<AIHintChatbotProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          className="ws-icon-action ws-clear-btn"
-          onClick={handleClearChat}
-          title="Clear chat"
-          aria-label="Clear chat"
-          disabled={!hasUserMessages && !isResponding}
-        >
-          <Trash2 size={13} />
-          <span>Clear</span>
-        </button>
+        <div className="ws-header-actions">
+          <button
+            type="button"
+            className="ws-icon-action ws-clear-btn"
+            onClick={handleClearChat}
+            title="Clear chat"
+            aria-label="Clear chat"
+            disabled={!hasUserMessages && !isResponding}
+          >
+            <Trash2 size={13} />
+            <span>Clear</span>
+          </button>
+          <button
+            type="button"
+            className="ws-icon-action"
+            onClick={() => onMinimizedChange(true)}
+            title="Minimize AI Assistant"
+            aria-label="Minimize AI Assistant"
+          >
+            <PanelRightClose size={15} />
+          </button>
+        </div>
       </div>
 
       {/* Scrollable chat body */}

@@ -58,3 +58,21 @@ class QuestionSolution(Base):
         server_default=func.current_timestamp(),
         onupdate=func.current_timestamp(),
     )
+
+
+class QuestionChecker(Base):
+    """The teacher's program that accepts any correct answer, for one question version."""
+
+    __tablename__ = "question_checkers"
+    __table_args__ = {"schema": "public"}
+
+    question_id: Mapped[int] = mapped_column(
+        BigIntId, ForeignKey("public.questions.id", ondelete="CASCADE"), primary_key=True
+    )
+    source_code: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.current_timestamp(),
+        onupdate=func.current_timestamp(),
+    )

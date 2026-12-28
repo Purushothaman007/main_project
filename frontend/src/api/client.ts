@@ -403,6 +403,31 @@ export const saveQuestionSolutionApi = async (
   return response.data;
 };
 
+export const saveAnswerCheckerApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number,
+  sourceCode: string
+): Promise<GenerationState> => {
+  const response = await api.put<GenerationState>(
+    `${questionPath(labId, weekId, questionId)}/checker`,
+    { source_code: sourceCode },
+    { timeout: 90000 } // tries the checker on every test case
+  );
+  return response.data;
+};
+
+export const deleteAnswerCheckerApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number
+): Promise<GenerationState> => {
+  const response = await api.delete<GenerationState>(
+    `${questionPath(labId, weekId, questionId)}/checker`
+  );
+  return response.data;
+};
+
 export const startTestGenerationApi = async (
   labId: number,
   weekId: number,
@@ -438,6 +463,29 @@ export const deleteGeneratedTestApi = async (
 ): Promise<GenerationState> => {
   const response = await api.delete<GenerationState>(
     `${questionPath(labId, weekId, questionId)}/generated-tests/${testId}`
+  );
+  return response.data;
+};
+
+export const deleteAllGeneratedTestsApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number
+): Promise<GenerationState> => {
+  const response = await api.delete<GenerationState>(
+    `${questionPath(labId, weekId, questionId)}/generated-tests`
+  );
+  return response.data;
+};
+
+export const approveGeneratedTestApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number,
+  testId: number
+): Promise<GenerationState> => {
+  const response = await api.post<GenerationState>(
+    `${questionPath(labId, weekId, questionId)}/generated-tests/${testId}/approve`
   );
   return response.data;
 };

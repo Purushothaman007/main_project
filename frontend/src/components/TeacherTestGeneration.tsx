@@ -1,13 +1,17 @@
 import Editor from '@monaco-editor/react';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  approveGeneratedTestApi,
   approveGeneratedTestsApi,
   changeTestSettingsApi,
+  deleteAllGeneratedTestsApi,
+  deleteAnswerCheckerApi,
   deleteGeneratedTestApi,
   extractApiError,
   getApiErrorStatus,
   getGenerationStateApi,
   regradeSubmissionsApi,
+  saveAnswerCheckerApi,
   saveQuestionSolutionApi,
   startTestGenerationApi,
   updateGeneratedTestApi,
@@ -37,6 +41,19 @@ const STATUS_PILLS: Record<QuestionTest['status'], [string, string]> = {
 };
 
 const MAX_WEIGHT = 100;
+
+const CHECKER_TEMPLATE = `def check(input_text, expected, actual):
+    # Return True if the student's answer is correct. All three values are text.
+    # This example is for "print two positions whose values add up to the target".
+    values = list(map(int, input_text.split()))
+    n, nums, target = values[0], values[1:-1], values[-1]
+
+    if expected.split() == ["-1", "-1"]:
+        return actual.split() == ["-1", "-1"]  # there is no answer
+
+    i, j = map(int, actual.split())
+    return 0 <= i < n and 0 <= j < n and i != j and nums[i] + nums[j] == target
+`;
 
 const formatMarks = (marks: number): string =>
   marks.toLocaleString(undefined, { maximumFractionDigits: 2 });
@@ -116,8 +133,20 @@ const TestCard: React.FC<{
   onWeight: (test: QuestionTest, weight: number) => void;
   onSample: (test: QuestionTest, isSample: boolean) => void;
   onSave: (test: QuestionTest, input: string) => Promise<boolean>;
+  onApprove: (test: QuestionTest) => void;
   onDelete: (test: QuestionTest) => void;
-}> = ({ test, label, disabled, weight, marks, onWeight, onSample, onSave, onDelete }) => {
+}> = ({
+  test,
+  label,
+  disabled,
+  weight,
+  marks,
+  onWeight,
+  onSample,
+  onSave,
+  onApprove,
+  onDelete,
+}) => {
   const [draft, setDraft] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [pillText, pillClass] = STATUS_PILLS[test.status];
@@ -138,6 +167,16 @@ const TestCard: React.FC<{
           <span className={`status-pill ${pillClass}`}>{pillText}</span>
           {draft === null && test.source === 'generated' && (
             <>
+              {test.status === 'draft' && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={disabled}
+                  onClick={() => onApprove(test)}
+                >
+                  Approve
+                </button>
+              )}
               {test.status !== 'stale' && (
                 <button
                   type="button"
@@ -235,6 +274,87 @@ const TestCard: React.FC<{
             Cancel
           </button>
         </div>
+      )}
+    </div>
+  );
+};
+
+/** Lets the teacher accept any correct answer instead of one exact output. */
+const AnswerCheckerSection: React.FC<{
+  saved: string | null;
+  disabled: boolean;
+  canSave: boolean;
+  onSave: (sourceCode: string) => Promise<boolean>;
+  onRemove: () => Promise<boolean>;
+}> = ({ saved, disabled, canSave, onSave, onRemove }) => {
+  // null while nothing is being edited
+  const [draft, setDraft] = useState<string | null>(null);
+  const code = draft ?? saved;
+  const isSaved = code === saved;
+
+  const handleToggle = async (enabled: boolean) => {
+    if (enabled) {
+      setDraft(CHECKER_TEMPLATE);
+    } else if (
+      saved === null ||
+      (window.confirm('Remove the checker? Answers must then match the expected output exactly.') &&
+        (await onRemove()))
+    ) {
+      setDraft(null);
+    }
+  };
+
+  return (
+    <div className="subsection">
+      <h2 className="subsection-title">HOW ANSWERS ARE CHECKED</h2>
+      <label className="checkbox-label">
+        <input
+          type="checkbox"
+          checked={code !== null}
+          disabled={disabled}
+          onChange={(e) => void handleToggle(e.target.checked)}
+        />
+        <span>This question can have more than one correct answer</span>
+      </label>
+      {code === null ? (
+        <p className="muted-text">A student&apos;s output must match the expected output exactly.</p>
+      ) : (
+        <>
+          <p className="muted-text">
+            This Python program decides whether an output that differs from the expected one is also
+            correct. Change the example to fit your question. Students never see it.
+          </p>
+          <div className="solution-editor">
+            <Editor
+              height="300px"
+              language="python"
+              value={code}
+              onChange={(value) => setDraft(value ?? '')}
+              options={{
+                readOnly: disabled,
+                minimap: { enabled: false },
+                fontSize: 13,
+                scrollBeyondLastLine: false,
+                automaticLayout: true,
+              }}
+            />
+          </div>
+          {!canSave && (
+            <p className="muted-text">Add a test case first. The checker is tried on it.</p>
+          )}
+          <div className="form-actions">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={disabled || isSaved || !canSave || !code.trim()}
+              onClick={async () => {
+                if (await onSave(code)) setDraft(null);
+              }}
+            >
+              {isSaved ? 'Checker Saved' : 'Test & Save Checker'}
+            </button>
+          </div>
+        </>
       )}
     </div>
   );
@@ -350,6 +470,8 @@ export const TeacherTestGenerationPage: React.FC<{
   const draftCount = tests.filter((t) => t.status === 'draft').length;
   const staleCount = tests.filter((t) => t.status === 'stale').length;
   const isLocked = isBusy || isGenerating;
+  // The warnings are about generated tests, so they go away with them.
+  const wereTestsDeleted = tests.length === 0 && (job?.report?.counts.created ?? 0) > 0;
   const missing = [
     state.sample_count === 0 ? 'a sample case' : null,
     state.has_constraints ? null : 'constraints',
@@ -433,6 +555,7 @@ export const TeacherTestGenerationPage: React.FC<{
       onWeight={(t, weight) => setWeightEdits((prev) => ({ ...prev, [t.id]: weight }))}
       onSample={handleSample}
       onSave={handleSaveTest}
+      onApprove={handleApproveTest}
       onDelete={handleDeleteTest}
     />
   );
@@ -488,6 +611,37 @@ export const TeacherTestGenerationPage: React.FC<{
     } finally {
       setIsBusy(false);
     }
+  };
+
+  const handleApproveTest = (test: QuestionTest) => {
+    if (changedWeights.length > 0) {
+      setError('Save or undo your weight changes before you approve a test case.');
+      return;
+    }
+    void runAction(
+      () => approveGeneratedTestApi(labId, weekId, questionId, test.id),
+      'Could not approve the test case.'
+    );
+  };
+
+  const handleDeleteAll = async () => {
+    const samples =
+      ownTests.length > 0 ? ' Test cases you entered by hand are kept.' : '';
+    const running = state.is_published
+      ? ' This question is started, so new submissions will not be tested against them.'
+      : '';
+    if (
+      !window.confirm(
+        `Delete all ${tests.length} generated test cases, including approved ones?${samples}${running}`
+      )
+    ) {
+      return;
+    }
+    const deleted = await runAction(
+      () => deleteAllGeneratedTestsApi(labId, weekId, questionId),
+      'Could not delete the test cases.'
+    );
+    if (deleted) setWeightEdits({});
   };
 
   const handleDeleteTest = (test: QuestionTest) => {
@@ -602,6 +756,26 @@ export const TeacherTestGenerationPage: React.FC<{
           </div>
         </div>
 
+        <AnswerCheckerSection
+          saved={state.checker}
+          disabled={isLocked}
+          canSave={allTests.some((t) => t.status !== 'stale')}
+          onSave={async (code) =>
+            (await saveWeights()) &&
+            runAction(
+              () => saveAnswerCheckerApi(labId, weekId, questionId, code),
+              'Could not save the checker.'
+            )
+          }
+          onRemove={async () =>
+            (await saveWeights()) &&
+            runAction(
+              () => deleteAnswerCheckerApi(labId, weekId, questionId),
+              'Could not remove the checker.'
+            )
+          }
+        />
+
         {isGenerating && (
           <div className="status-box" role="status">
             <p className="status-box-title">{job?.step ?? 'Generating test cases'}...</p>
@@ -619,7 +793,7 @@ export const TeacherTestGenerationPage: React.FC<{
           </div>
         )}
 
-        {!isGenerating && job && (job.report?.warnings.length ?? 0) > 0 && (
+        {!isGenerating && job && !wereTestsDeleted && (job.report?.warnings.length ?? 0) > 0 && (
           <div className="status-box">
             <p className="status-box-title">Check before you approve</p>
             <ul className="warning-list">
@@ -646,23 +820,35 @@ export const TeacherTestGenerationPage: React.FC<{
           <div className="subsection">
             <div className="subsection-header-row">
               <h2 className="subsection-title">REVIEW ({allTests.length})</h2>
-              {draftCount > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={isLocked}
-                  onClick={() =>
-                    withSavedWeights(() =>
-                      runAction(
-                        () => approveGeneratedTestsApi(labId, weekId, questionId),
-                        'Could not approve the test cases.'
+              <div className="question-row-actions">
+                {draftCount > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={isLocked}
+                    onClick={() =>
+                      withSavedWeights(() =>
+                        runAction(
+                          () => approveGeneratedTestsApi(labId, weekId, questionId),
+                          'Could not approve the test cases.'
+                        )
                       )
-                    )
-                  }
-                >
-                  Approve {draftCount} Test {draftCount === 1 ? 'Case' : 'Cases'}
-                </button>
-              )}
+                    }
+                  >
+                    Approve All ({draftCount})
+                  </button>
+                )}
+                {tests.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-danger-outline"
+                    disabled={isLocked}
+                    onClick={handleDeleteAll}
+                  >
+                    Delete All Generated ({tests.length})
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="status-box marks-bar">
@@ -760,6 +946,12 @@ export const TeacherTestGenerationPage: React.FC<{
               <div className="field">
                 <label>Constraint checker: does it match your constraints?</label>
                 <pre className="code-block">{job.validator_script}</pre>
+              </div>
+            )}
+            {job.report?.answer_rule && (
+              <div className="field">
+                <label>Answer counter: does it count every correct answer?</label>
+                <pre className="code-block">{job.report.answer_rule.script}</pre>
               </div>
             )}
             {job.generator_script && (

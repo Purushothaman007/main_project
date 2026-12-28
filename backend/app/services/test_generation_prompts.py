@@ -1,8 +1,10 @@
 """Prompts, reply shapes and in-sandbox harnesses for test case generation."""
 import json
+import re
+from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.models.question import Question, QuestionSolution
 
@@ -19,8 +21,65 @@ class EdgeInputsReply(BaseModel):
     edge_inputs: list[EdgeInput] = Field(min_length=1, max_length=20)
 
 
+def _compiles(script: str) -> bool:
+    try:
+        compile(script, "script.py", "exec")
+    except (SyntaxError, ValueError):
+        return False
+    return True
+
+
 class ScriptReply(BaseModel):
     script: str = Field(min_length=1, max_length=20000)
+
+    @field_validator("script")
+    @classmethod
+    def repair_line_breaks(cls, script: str) -> str:
+        """Small models sometimes write every line break as the two characters \\n."""
+        repaired = script.replace("\\n", "\n")
+        if repaired != script and not _compiles(script) and _compiles(repaired):
+            return repaired
+        return script
+
+
+_ANSWER = r"(?:answers?|solutions?|pairs?|triplets?|ways?|results?)"
+_ONE_ANSWER = re.compile(
+    rf"\b(exactly|at most|only)\s+(?:one|1|a single)\b[^.\n]*?\b{_ANSWER}\b"
+    rf"|\bunique\s+(?:valid\s+|correct\s+)?{_ANSWER}\b"
+    rf"|\b{_ANSWER}\s+(?:is|are|will be|must be)\s+(?:always\s+)?unique\b",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class AnswerRule:
+    """How many correct answers an input may have, as written in the constraints."""
+
+    minimum: int  # 1 for "exactly one", 0 for "at most one"
+    other_constraints: str  # the constraints without the sentences about this rule
+
+    @property
+    def text(self) -> str:
+        return "exactly one" if self.minimum else "at most one"
+
+
+def find_answer_rule(constraints: str) -> AnswerRule | None:
+    """Look for a rule such as "Exactly one valid pair exists." in the constraints."""
+    sentences = re.split(r"(?<=\.)(?=\s)|(?=\n)", constraints)
+    matches = [match for sentence in sentences if (match := _ONE_ANSWER.search(sentence))]
+    if not matches:
+        return None
+    at_most = any((match.group(1) or "").lower() == "at most" for match in matches)
+    others = "".join(_without_answer_rule(sentence) for sentence in sentences).strip()
+    return AnswerRule(minimum=0 if at_most else 1, other_constraints=others or "None given.")
+
+
+def _without_answer_rule(sentence: str) -> str:
+    """Drop a sentence about the rule, but keep limits that share its line."""
+    rest, count = _ONE_ANSWER.subn("", sentence)
+    if count == 0:
+        return sentence
+    return rest.rstrip(" ,;") if re.search(r"[<>=\u2264\u2265]", rest) else ""
 
 
 SYSTEM_PROMPT = (
@@ -47,7 +106,7 @@ def describe_question(
     return "\n\n".join(parts)
 
 
-def describe_input(question: Question, samples: list[str]) -> str:
+def describe_input(question: Question, samples: list[str], constraints: str) -> str:
     """Only what the constraint checker needs. Shown the whole problem, the model tends to
     solve it and reject every input whose answer is "no"."""
     parts = []
@@ -55,7 +114,7 @@ def describe_input(question: Question, samples: list[str]) -> str:
         parts.append(f"# Input format\n{question.input_format}")
     else:
         parts.append(f"# Problem\n{question.problem_statement}")
-    parts.append(f"# Constraints\n{question.constraints_text}")
+    parts.append(f"# Constraints\n{constraints}")
     for index, sample in enumerate(samples, start=1):
         parts.append(f"# Sample input {index} (exact text)\n<<<\n{sample}\n>>>")
     return "\n\n".join(parts)
@@ -109,6 +168,28 @@ the format of the samples. {example}
 - Use only the standard library. Do not read stdin, print, or call the function.
 """.strip()
 
+COUNTER_TASK = """
+# Task
+Write a Python 3 script that defines exactly one function:
+
+def count_answers(text):
+    ...
+
+`text` is one complete valid input. Return an int: how many different correct answers this input
+has. It is used to find inputs that have several correct answers.
+- An answer is one thing the program could correctly print. Two answers are different if their
+  printed values differ. The same items in another order are one answer, so count each pair once.
+- Items with equal values at different positions are different answers if positions are printed.
+- Return 0 if there is no answer. A printed value such as -1 that means "none" is not an answer.
+- Count all of them. Do not stop at the first answer.
+- It must be fast for the largest sizes, so never compare every item with every other item. To
+  count pairs, go through the values once with seen = collections.Counter(): first add
+  seen[the value that is needed] to the total, then add 1 to seen[value].
+- Read the input with text.split(), which gives all values in order. Do not write backslashes.
+- Use only the standard library. Do not read stdin, print, or call the function.
+- Keep the script short. Do not write comments.
+""".strip()
+
 EDGE_TASK = """
 # Task
 Write 8 different edge-case inputs for this problem. For each one give its category and
@@ -140,12 +221,53 @@ the samples, with real line breaks, and use the category "special".
 """.strip()
 
 
+ONE_ANSWER_EXAMPLE = """
+- IMPORTANT: every input must have {allowed} correct answer, in every category. So always choose
+  the values that form the answer first, and calculate what depends on them (such as a target)
+  from these values. Never use rng for the target, and never cut it to a limit.
+- Use `category` only to choose the size, as in the example. Do not write an if-block or a fixed
+  input for a category. The same lines of code must build the input for all categories.
+- Example of the body for another problem, "find two values that add up to the target", with
+  2 to 500 values from 0 to 1000 and a target up to 1000. Adapt the limits, the formula and the
+  lines to this problem:
+    size = {{"minimum": 2, "maximum": 500, "special": 3}}.get(category) or rng.randint(4, 30)
+    answer = [rng.randint(400, 500), rng.randint(400, 500)]
+    target = sum(answer)
+    values = answer + [rng.randint(0, 50) for _ in range(size - 2)]
+    rng.shuffle(values)
+    return [str(size), " ".join(map(str, values)), str(target)]
+  The answer uses values just below half of the limit, so the target is always within its limit
+  and never has to be cut. The other values are too small to form a second answer.
+""".rstrip()
+
+
+def one_answer_hint(rule: AnswerRule | None) -> str:
+    """Random inputs rarely follow the rule, so tell the model how to build ones that do."""
+    if rule is None:
+        return ""
+    return (
+        f"\n- IMPORTANT: every input must have {rule.text} correct answer. Choose the answer first "
+        "and calculate what depends on it, such as a target. Then add other values that cannot "
+        "form a second answer. Do not repeat one value for the whole input."
+    )
+
+
 def validator_task(samples: list[str]) -> str:
     """Show how a real sample splits into lines, or the model miscounts its values."""
     if not samples or len(samples[0]) > 300:
         return VALIDATOR_TASK
     lines = json.dumps(samples[0].splitlines())
     return f"{VALIDATOR_TASK}\n\nFor sample input 1, text.splitlines() is {lines}"
+
+
+def counter_task(samples: list[str]) -> str:
+    """Show the values of a real sample, or the model reads them in the wrong order."""
+    if not samples or len(samples[0]) > 300:
+        return COUNTER_TASK
+    return (
+        f"{COUNTER_TASK}\n\nFor sample input 1, text.split() is {json.dumps(samples[0].split())}. "
+        "Read each value at the position that the input format gives it."
+    )
 
 
 def also_valid(inputs: list[str]) -> str:
@@ -189,6 +311,50 @@ for text in job["inputs"]:
         with contextlib.redirect_stdout(sys.stderr):
             verdict = validate(text)
         results.append("Rejected by the validator." if verdict is False else None)
+    except Exception as exc:
+        results.append(f"{type(exc).__name__}: {exc}"[:300])
+print(json.dumps(results))
+"""
+
+COUNTER_HARNESS = _HARNESS_HEAD + """
+import signal
+count_answers = scope["count_answers"]
+
+class TooSlow(BaseException):
+    pass
+
+def stop(*_):
+    raise TooSlow
+
+timer = getattr(signal, "setitimer", None)
+if timer:
+    signal.signal(signal.SIGALRM, stop)
+results = []
+for text in job["inputs"]:
+    try:
+        if timer:
+            timer(signal.ITIMER_REAL, 1)
+        with contextlib.redirect_stdout(sys.stderr):
+            count = int(count_answers(text))
+        results.append({"count": count})
+    except TooSlow:
+        results.append({"error": "it took more than 1 second"})
+    except Exception as exc:
+        results.append({"error": f"{type(exc).__name__}: {exc}"[:300]})
+    finally:
+        if timer:
+            timer(signal.ITIMER_REAL, 0)
+print(json.dumps(results))
+"""
+
+# For the teacher's own checker program, see answer_checker.py.
+CHECKER_HARNESS = _HARNESS_HEAD + """
+check = scope["check"]
+results = []
+for case in job["cases"]:
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            results.append(bool(check(*case)))
     except Exception as exc:
         results.append(f"{type(exc).__name__}: {exc}"[:300])
 print(json.dumps(results))

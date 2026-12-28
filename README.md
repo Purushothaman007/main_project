@@ -110,7 +110,8 @@ Teachers can reuse questions across weeks and generate hidden test cases from th
 1. **Database:** back up the database, then run `backend/migrations/003_question_bank.sql` once
    (after `001` and `002`), for example in the Supabase SQL editor. Restart the backend with this
    version of the code right after; the older backend cannot create questions on the new schema.
-   Then run `backend/migrations/004_test_weights_and_scores.sql` (test weights and scores).
+   Then run `backend/migrations/004_test_weights_and_scores.sql` (test weights and scores) and
+   `backend/migrations/005_answer_checkers.sql` (answer checkers).
 2. **Model:** install [Ollama](https://ollama.com) and run `ollama pull qwen2.5-coder:7b`.
 3. **Sandbox:** Docker must be running with the three images from the Quickstart.
 
@@ -163,10 +164,27 @@ marks, and weight 0 means the test is not counted.
   this also scores submissions made before this feature existed.
 - A question without approved tests is not scored.
 
+### Questions with several correct answers
+
+An input such as `4 / 1 1 1 1 / 2` has many correct pairs. There are two ways to be fair to students:
+
+- **Allow one answer only.** Write "Exactly one valid pair exists." (or "At most one ...") in the
+  constraints. The model then also writes a script that counts the correct answers of each input, and
+  inputs with a wrong count are left out. Read that script under **Scripts written by the AI**.
+- **Accept any correct answer.** On the **Test Cases** page, tick **This question can have more than
+  one correct answer** and write `check(input_text, expected, actual)` in Python. It runs in the
+  sandbox, only for outputs that differ from the expected one. It must accept the expected output of
+  every test case before it is saved. Click **Score Again** to apply it to existing submissions.
+
 Rules worth knowing:
 
-- Generated tests are drafts until approved. A question can be published without them.
-- Editing a question that is published, has submissions, or is in another week creates a new
+- Generated tests are drafts until approved, one by one or with **Approve All**. Approved tests from an
+  earlier generation keep counting until no draft is left. **Delete All Generated** never removes test
+  cases entered by hand. A question can be started without generated tests.
+- **Start** shows a question to students and accepts submissions (its week must also be published).
+  **Pause** hides it and rejects submissions. Existing submissions and drafts are kept, so it can be
+  started again at any time.
+- Editing a question that is started, has submissions, or is in another week creates a new
   version for the current week only. Changing its formats, constraints, samples or solution marks
   generated tests as outdated.
 - Teachers can search their own questions and those in labs shared with them.

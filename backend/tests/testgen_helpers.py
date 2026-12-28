@@ -44,9 +44,12 @@ EDGE = {
 class FakeLLM:
     """Answers by request type. A list of replies is used one per call."""
 
-    def __init__(self, validator=VALIDATOR, generator=GENERATOR, edge=EDGE, contrast=EDGE):
+    def __init__(
+        self, validator=VALIDATOR, generator=GENERATOR, edge=EDGE, contrast=EDGE, counter=""
+    ):
         self.replies = {
             "validate(text)": [{"script": v} for v in self._list(validator)],
+            "count_answers(text)": [{"script": c} for c in self._list(counter)],
             "generate(rng": [{"script": g} for g in self._list(generator)],
             "edge-case inputs": self._list(edge),
             "prints something ELSE": self._list(contrast),
@@ -94,6 +97,7 @@ class FakeSandbox:
 
 
 assert "validate(text)" in prompts.VALIDATOR_TASK
+assert "count_answers(text)" in prompts.COUNTER_TASK
 assert "generate(rng" in prompts.GENERATOR_TASK
 assert "edge-case inputs" in prompts.EDGE_TASK
 assert "prints something ELSE" in prompts.CONTRAST_TASK

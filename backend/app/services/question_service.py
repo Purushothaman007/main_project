@@ -8,7 +8,7 @@ from app.models.lab import Lab
 from app.models.lab_question import LabQuestion
 from app.models.lab_teacher import LabTeacher
 from app.models.lab_week import LabWeek
-from app.models.question import Question, QuestionSolution
+from app.models.question import Question, QuestionChecker, QuestionSolution
 from app.models.question_test_case import QuestionTestCase
 from app.models.test_generation_job import ACTIVE_JOB_STATUSES, TestGenerationJob
 from app.schemas.weekly_lab import QuestionUpsertRequest, TestCaseInput
@@ -33,6 +33,12 @@ def get_solution(db: Session, question_id: int) -> QuestionSolution | None:
     return db.execute(
         select(QuestionSolution).where(QuestionSolution.question_id == question_id)
     ).scalar_one_or_none()
+
+
+def get_checker(db: Session, question_id: int) -> str | None:
+    """Source of the program that accepts any correct answer, or None for an exact match."""
+    checker = db.get(QuestionChecker, question_id)
+    return checker.source_code if checker else None
 
 
 def get_test_cases(db: Session, question_id: int, *filters) -> list[QuestionTestCase]:
@@ -119,6 +125,9 @@ def fork_version(db: Session, slot: LabQuestion, teacher_id: int) -> Question:
                 source_code=solution.source_code,
             )
         )
+    checker = get_checker(db, current.id)
+    if checker is not None:
+        db.add(QuestionChecker(question_id=new.id, source_code=checker))
     for tc in get_test_cases(db, current.id):
         db.add(
             QuestionTestCase(
@@ -166,6 +175,23 @@ def change_test_settings(
             setattr(by_key[keys[test_id]], field, value)
     db.flush()
     return question
+
+
+def save_checker(
+    db: Session, slot: LabQuestion, source_code: str | None, teacher_id: int
+) -> None:
+    """Set or remove the checker. Like weights, this is marking and not question content."""
+    ensure_no_active_job(db, slot.question_id)
+    question = fork_if_shared(db, slot, teacher_id)
+    checker = db.get(QuestionChecker, question.id)
+    if source_code is None:
+        if checker is not None:
+            db.delete(checker)
+    elif checker is None:
+        db.add(QuestionChecker(question_id=question.id, source_code=source_code))
+    else:
+        checker.source_code = source_code
+    db.flush()
 
 
 def mark_generated_tests_stale(db: Session, question_id: int) -> None:

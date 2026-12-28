@@ -2,9 +2,12 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  ChevronRight,
   Copy,
   FileText,
   History,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import React, { useState } from 'react';
 import {
@@ -19,6 +22,8 @@ interface QuestionDescriptionPanelProps {
   onNavigateQuestion: (questionId: number) => void;
   onLoadSubmission: (submission: StudentSubmissionItem) => void;
   onUseSampleInput?: (input: string) => void;
+  isMinimized: boolean;
+  onMinimizedChange: (isMinimized: boolean) => void;
 }
 
 const formatTwoDigit = (num: number): string => String(num).padStart(2, '0');
@@ -64,6 +69,79 @@ const CopyButton: React.FC<{ text: string; label?: string }> = ({
   );
 };
 
+/** One sample case: only its name until the student opens it. */
+const SampleTestCase: React.FC<{
+  testCase: { input_data: string; expected_output: string };
+  /** Shown after each label, e.g. " 2". Empty when there is a single sample. */
+  suffix: string;
+  onUseInput?: (input: string) => void;
+}> = ({ testCase, suffix, onUseInput }) => {
+  const [isOpen, setIsOpen] = useState(false);
+
+  return (
+    <div>
+      <button
+        type="button"
+        className="ws-sample-toggle"
+        aria-expanded={isOpen}
+        onClick={() => setIsOpen((open) => !open)}
+      >
+        <ChevronRight size={14} aria-hidden="true" />
+        <span>Sample Test Case{suffix}</span>
+      </button>
+      {isOpen && (
+        <div className="ws-sample-card">
+          <div className="ws-sample-item">
+            <div className="ws-sample-item-header">
+              <span className="ws-sample-label">
+                Sample Input{suffix}
+              </span>
+              <div className="ws-sample-actions">
+                {onUseInput && testCase.input_data && (
+                  <button
+                    type="button"
+                    className="ws-icon-action"
+                    onClick={() => onUseInput(testCase.input_data)}
+                    title="Load this input into Program Input"
+                  >
+                    Use input
+                  </button>
+                )}
+                {testCase.input_data && (
+                  <CopyButton
+                    text={testCase.input_data}
+                    label="Copy"
+                  />
+                )}
+              </div>
+            </div>
+            <pre className="ws-code-block">
+              {testCase.input_data || '(empty)'}
+            </pre>
+          </div>
+
+          <div className="ws-sample-item">
+            <div className="ws-sample-item-header">
+              <span className="ws-sample-label">
+                Sample Output{suffix}
+              </span>
+              {testCase.expected_output && (
+                <CopyButton
+                  text={testCase.expected_output}
+                  label="Copy"
+                />
+              )}
+            </div>
+            <pre className="ws-code-block">
+              {testCase.expected_output || '(empty)'}
+            </pre>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const QuestionDescriptionPanel: React.FC<
   QuestionDescriptionPanelProps
 > = ({
@@ -72,6 +150,8 @@ export const QuestionDescriptionPanel: React.FC<
   onNavigateQuestion,
   onLoadSubmission,
   onUseSampleInput,
+  isMinimized,
+  onMinimizedChange,
 }) => {
   const [activeTab, setActiveTab] = useState<'description' | 'submissions'>(
     'description'
@@ -98,6 +178,46 @@ export const QuestionDescriptionPanel: React.FC<
   const hasNavigation =
     question.prev_question_id !== null || question.next_question_id !== null;
 
+  const openTab = (tab: 'description' | 'submissions') => {
+    setActiveTab(tab);
+    onMinimizedChange(false);
+  };
+
+  if (isMinimized) {
+    return (
+      <aside
+        className="ws-panel ws-panel-left ws-panel-strip"
+        aria-label="Question description (minimized)"
+      >
+        <button
+          type="button"
+          className="ws-strip-btn"
+          onClick={() => onMinimizedChange(false)}
+          title="Expand panel"
+          aria-label="Expand question panel"
+        >
+          <PanelLeftOpen size={16} />
+        </button>
+        <button
+          type="button"
+          className="ws-strip-btn"
+          onClick={() => openTab('description')}
+        >
+          <FileText size={14} aria-hidden="true" />
+          <span>Description</span>
+        </button>
+        <button
+          type="button"
+          className="ws-strip-btn"
+          onClick={() => openTab('submissions')}
+        >
+          <History size={14} aria-hidden="true" />
+          <span>Submissions</span>
+        </button>
+      </aside>
+    );
+  }
+
   return (
     <aside className="ws-panel ws-panel-left" aria-label="Question description">
       {/* Top breadcrumb & position */}
@@ -114,9 +234,20 @@ export const QuestionDescriptionPanel: React.FC<
             {question.week_title}
           </span>
         </button>
-        <span className="ws-question-counter">
-          {question.question_index}/{question.total_questions}
-        </span>
+        <div className="ws-header-actions">
+          <span className="ws-question-counter">
+            {question.question_index}/{question.total_questions}
+          </span>
+          <button
+            type="button"
+            className="ws-icon-action"
+            onClick={() => onMinimizedChange(true)}
+            title="Minimize panel"
+            aria-label="Minimize question panel"
+          >
+            <PanelLeftClose size={15} />
+          </button>
+        </div>
       </div>
 
       {/* Section tabs */}
@@ -205,59 +336,16 @@ export const QuestionDescriptionPanel: React.FC<
             {sampleCases.length > 0 && (
               <div className="ws-desc-section">
                 <h2 className="ws-section-label">
-                  {sampleCases.length > 1 ? 'Sample Cases' : 'Sample Case'}
+                  Sample Test Cases
                 </h2>
                 <div className="ws-sample-list">
                   {sampleCases.map((tc, idx) => (
-                    <div key={tc.id} className="ws-sample-card">
-                      <div className="ws-sample-item">
-                        <div className="ws-sample-item-header">
-                          <span className="ws-sample-label">
-                            Sample Input
-                            {sampleCases.length > 1 ? ` ${idx + 1}` : ''}
-                          </span>
-                          <div className="ws-sample-actions">
-                            {onUseSampleInput && tc.input_data && (
-                              <button
-                                type="button"
-                                className="ws-icon-action"
-                                onClick={() => onUseSampleInput(tc.input_data)}
-                                title="Load this input into Program Input"
-                              >
-                                Use input
-                              </button>
-                            )}
-                            {tc.input_data && (
-                              <CopyButton
-                                text={tc.input_data}
-                                label="Copy"
-                              />
-                            )}
-                          </div>
-                        </div>
-                        <pre className="ws-code-block">
-                          {tc.input_data || '(empty)'}
-                        </pre>
-                      </div>
-
-                      <div className="ws-sample-item">
-                        <div className="ws-sample-item-header">
-                          <span className="ws-sample-label">
-                            Sample Output
-                            {sampleCases.length > 1 ? ` ${idx + 1}` : ''}
-                          </span>
-                          {tc.expected_output && (
-                            <CopyButton
-                              text={tc.expected_output}
-                              label="Copy"
-                            />
-                          )}
-                        </div>
-                        <pre className="ws-code-block">
-                          {tc.expected_output || '(empty)'}
-                        </pre>
-                      </div>
-                    </div>
+                    <SampleTestCase
+                      key={tc.id}
+                      testCase={tc}
+                      suffix={sampleCases.length > 1 ? ` ${idx + 1}` : ''}
+                      onUseInput={onUseSampleInput}
+                    />
                   ))}
                 </div>
               </div>

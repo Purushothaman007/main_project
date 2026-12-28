@@ -21,6 +21,7 @@ from app.models.test_generation_job import TestGenerationJob
 from app.models.user import User
 from app.schemas.test_generation import (
     AttachQuestionsRequest,
+    CheckerRequest,
     EditGeneratedTestRequest,
     QuestionTestResponse,
     GenerationJobResponse,
@@ -31,7 +32,7 @@ from app.schemas.test_generation import (
     TestSettingsRequest,
 )
 from app.schemas.weekly_lab import TeacherQuestionSummary
-from app.services import grading_service, question_service
+from app.services import answer_checker, grading_service, question_service
 from app.services import test_generation_service as testgen
 from app.services.sandbox_session import CompilationError, SandboxSession
 
@@ -91,9 +92,24 @@ def _state(db: Session, slot: LabQuestion) -> GenerationStateResponse:
         ).scalar_one(),
         has_constraints=bool(question.constraints_text),
         solution=SolutionResponse.model_validate(solution) if solution else None,
+        checker=question_service.get_checker(db, question.id),
         job=GenerationJobResponse.model_validate(job) if job else None,
         test_cases=[QuestionTestResponse.model_validate(tc) for tc in test_cases],
     )
+
+
+def _drop_replaced_tests(db: Session, question_id: int, keep_job_id: int | None = None) -> None:
+    """Once no draft is left, the newest approved set replaces those of earlier generations."""
+    db.flush()
+    generated = question_service.get_test_cases(
+        db, question_id, QuestionTestCase.source == "generated"
+    )
+    job_ids = {tc.job_id for tc in generated if tc.status == "approved" and tc.job_id}
+    if not job_ids or any(tc.status == "draft" for tc in generated):
+        return
+    for tc in generated:
+        if tc.job_id not in (max(job_ids), keep_job_id):
+            db.delete(tc)
 
 
 def _editable_test(
@@ -305,6 +321,7 @@ def edit_generated_test(
         raise reject("Another test case already has this input.", status.HTTP_409_CONFLICT)
     solution = state.solution
     validator = state.job.validator_script if state.job else None
+    answer_rule = ((state.job.report if state.job else None) or {}).get("answer_rule")
     db.rollback()  # do not hold a connection while code runs
 
     try:
@@ -316,6 +333,11 @@ def edit_generated_test(
                     f"The constraint checker rejected this input: {reason}",
                     status.HTTP_400_BAD_REQUEST,
                 )
+            if answer_rule:
+                [result] = testgen.count_answers(answer_rule["script"], [input_data])
+                problem = testgen.answer_count_problem(result, answer_rule["minimum"])
+                if problem:
+                    raise reject(problem, status.HTTP_400_BAD_REQUEST)
         with SandboxSession(solution.language, solution.source_code) as program:
             expected_output = testgen.compute_expected_output(program, input_data)
     except testgen.ScriptError as exc:
@@ -354,7 +376,52 @@ def delete_generated_test(
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
-    db.delete(_editable_test(db, slot, test_id, current_teacher.id))
+    test = _editable_test(db, slot, test_id, current_teacher.id)
+    was_draft = test.status == "draft"
+    db.delete(test)
+    if was_draft:
+        _drop_replaced_tests(db, slot.question_id)
+    _commit(db)
+    return _state(db, slot)
+
+
+@router.delete(QUESTION_PATH + "/generated-tests", response_model=GenerationStateResponse)
+def delete_all_generated_tests(
+    slot: LabQuestion = Depends(_get_slot),
+    db: Session = Depends(get_db),
+    current_teacher: User = Depends(require_teacher),
+):
+    """Delete every generated test, approved or not. Hand-entered cases stay."""
+    question_service.ensure_no_active_job(db, slot.question_id)
+    question = question_service.fork_if_shared(db, slot, current_teacher.id)
+    db.execute(
+        delete(QuestionTestCase).where(
+            QuestionTestCase.bank_question_id == question.id,
+            QuestionTestCase.source == "generated",
+        )
+    )
+    _commit(db)
+    return _state(db, slot)
+
+
+@router.post(
+    QUESTION_PATH + "/generated-tests/{test_id}/approve", response_model=GenerationStateResponse
+)
+def approve_generated_test(
+    test_id: int,
+    slot: LabQuestion = Depends(_get_slot),
+    db: Session = Depends(get_db),
+    current_teacher: User = Depends(require_teacher),
+):
+    """Approve one draft. Tests from earlier generations count until no draft is left."""
+    test = _editable_test(db, slot, test_id, current_teacher.id)
+    if test.status != "draft":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This test case is not waiting for approval.",
+        )
+    test.status = "approved"
+    _drop_replaced_tests(db, slot.question_id, keep_job_id=test.job_id)
     _commit(db)
     return _state(db, slot)
 
@@ -395,6 +462,60 @@ def approve_generated_tests(
 
 
 # --- Samples, weights and scoring ---
+
+@router.put(QUESTION_PATH + "/checker", response_model=GenerationStateResponse)
+def save_answer_checker(
+    payload: CheckerRequest,
+    slot: LabQuestion = Depends(_get_slot),
+    db: Session = Depends(get_db),
+    current_teacher: User = Depends(require_teacher),
+):
+    """Save the program that accepts any correct answer, after trying it on the test cases."""
+    question_id = slot.question_id
+    question_service.ensure_no_active_job(db, question_id)
+    tests = [
+        (testgen.normalize_input(tc.input_data), testgen.normalize_output(tc.expected_output))
+        for tc in question_service.get_test_cases(
+            db, question_id, QuestionTestCase.status != "stale"
+        )
+    ]
+    if not tests:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Add at least one test case first. The checker is tried on it.",
+        )
+    db.rollback()  # do not hold a connection while code runs
+    try:
+        answer_checker.verify(payload.source_code, tests)
+    except answer_checker.CheckerError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"The checker was not saved. {exc}",
+        ) from exc
+    except DockerException as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The code sandbox is not available. Check that Docker is running.",
+        ) from exc
+    db.refresh(slot)
+    if slot.question_id != question_id:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=CONFLICT_DETAIL)
+    question_service.save_checker(db, slot, payload.source_code, current_teacher.id)
+    _commit(db)
+    return _state(db, slot)
+
+
+@router.delete(QUESTION_PATH + "/checker", response_model=GenerationStateResponse)
+def delete_answer_checker(
+    slot: LabQuestion = Depends(_get_slot),
+    db: Session = Depends(get_db),
+    current_teacher: User = Depends(require_teacher),
+):
+    """Go back to comparing with the expected output."""
+    question_service.save_checker(db, slot, None, current_teacher.id)
+    _commit(db)
+    return _state(db, slot)
+
 
 @router.patch(QUESTION_PATH + "/test-cases", response_model=GenerationStateResponse)
 def change_test_settings(

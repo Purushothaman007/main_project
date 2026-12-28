@@ -1233,13 +1233,91 @@ body {
   padding: 24px;
 }
 
-/* Desktop 3-column grid: Left 26%, Center 45%, Right 29% */
+/* Desktop 3-column grid: Left 26%, Center the rest, Right 29% until resized.
+   The side panels give way first, so the editor never gets below 360px. */
 .ws-grid {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 26fr) minmax(0, 45fr) minmax(0, 29fr);
+  grid-template-columns: var(--ws-left-col) minmax(360px, 1fr) var(--ws-right-col);
   gap: 8px;
+  --ws-left-col: minmax(240px, 26%);
+  --ws-right-col: minmax(240px, var(--ws-hint-width, 29%));
+}
+
+.ws-grid.is-left-minimized {
+  --ws-left-col: 40px;
+}
+
+.ws-grid.is-right-minimized {
+  --ws-right-col: 40px;
+}
+
+/* The handle fills the gap to the left of the hint panel. */
+.ws-panel-right,
+.ws-resize-handle {
+  grid-column: 3;
+  grid-row: 1;
+}
+
+.ws-resize-handle {
+  width: 8px;
+  margin-left: -8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.ws-resize-handle::before {
+  content: '';
+  width: 4px;
+  height: 36px;
+  border-radius: 999px;
+  background-color: var(--border-strong);
+}
+
+.ws-resize-handle:hover::before,
+.ws-resize-handle:active::before,
+.ws-resize-handle:focus-visible::before {
+  background-color: var(--accent);
+}
+
+/* A minimized side panel: a narrow strip that opens it again. */
+.ws-panel-strip {
+  align-items: center;
+  gap: 4px;
+  padding: 6px 0;
+}
+
+.ws-strip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  writing-mode: vertical-rl;
+  background: none;
+  border: none;
+  border-radius: 4px;
+  padding: 8px 6px;
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.ws-strip-btn:hover {
+  color: var(--accent);
+  background-color: var(--bg-subtle);
+}
+
+.ws-header-actions {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .ws-panel {
@@ -1523,6 +1601,40 @@ body {
   gap: 10px;
 }
 
+.ws-sample-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 7px 10px;
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ws-sample-toggle:hover {
+  border-color: var(--border-strong);
+}
+
+.ws-sample-toggle svg {
+  color: var(--text-muted);
+  transition: transform 0.15s;
+}
+
+.ws-sample-toggle[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+
+.ws-sample-toggle + .ws-sample-card {
+  margin-top: 6px;
+}
+
 .ws-sample-card {
   display: flex;
   flex-direction: column;
@@ -1670,9 +1782,20 @@ body {
 
 /* ---------------- Center Panel: Code Editor ---------------- */
 
+.ws-panel-center {
+  container-type: inline-size;
+}
+
 .ws-editor-toolbar {
   flex-wrap: wrap;
   gap: 8px;
+}
+
+/* Icon only while the editor is narrow, so the toolbar stays on one line. */
+@container (max-width: 680px) {
+  .ws-download-label {
+    display: none;
+  }
 }
 
 .ws-editor-toolbar-left,
@@ -2079,7 +2202,25 @@ body {
   }
 
   .ws-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ws-panel-right {
+    grid-column: auto;
+    grid-row: auto;
+  }
+
+  .ws-resize-handle {
+    display: none;
+  }
+
+  .ws-panel-strip {
+    flex-direction: row;
+    padding: 0 6px;
+  }
+
+  .ws-strip-btn {
+    writing-mode: horizontal-tb;
   }
 
   .ws-panel-left .ws-panel-scroll {

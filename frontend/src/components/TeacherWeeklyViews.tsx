@@ -188,7 +188,7 @@ export const TeacherWeekDetailPage: React.FC<{
     }
   };
 
-  const handleTogglePublish = async (questionId: number, nextPublished: boolean) => {
+  const handleToggleStarted = async (questionId: number, nextStarted: boolean) => {
     setActionError(null);
     setBusyQuestionId(questionId);
     try {
@@ -196,7 +196,7 @@ export const TeacherWeekDetailPage: React.FC<{
         labId,
         weekId,
         questionId,
-        nextPublished
+        nextStarted
       );
       setWeek((prev) =>
         prev
@@ -406,27 +406,45 @@ export const TeacherWeekDetailPage: React.FC<{
                           <span className="lab-list-title">{q.title}</span>
                           <span className="lab-list-desc">
                             {q.points} pts &middot;{' '}
-                            {q.is_published ? 'Published' : 'Draft'} &middot;{' '}
                             {q.test_case_count}{' '}
                             {q.test_case_count === 1 ? 'test case' : 'test cases'}
                             {q.pending_test_count > 0 &&
                               ` · ${q.pending_test_count} to review`}
                           </span>
+                          {q.is_published && !week.is_published && (
+                            <span className="muted-text">
+                              Students cannot see this until the week is published.
+                            </span>
+                          )}
                           {q.is_published && q.hidden_test_count === 0 && (
                             <span className="muted-text">
-                              Published without approved hidden test cases.
+                              Started without approved hidden test cases.
                             </span>
                           )}
                         </div>
                       </div>
                       <div className="question-row-actions">
+                        <span
+                          className={`status-pill ${
+                            q.is_published ? 'status-pill-published' : 'status-pill-draft'
+                          }`}
+                        >
+                          {q.is_published ? 'Started' : 'Paused'}
+                        </span>
                         <button
                           type="button"
-                          className="btn btn-secondary btn-sm"
+                          className={`btn btn-sm ${
+                            q.is_published ? 'btn-secondary' : 'btn-primary'
+                          }`}
+                          title={
+                            q.is_published
+                              ? 'Hide this question and stop submissions'
+                              : 'Show this question and accept submissions'
+                          }
                           disabled={isBusy}
-                          onClick={() => handleTogglePublish(q.id, !q.is_published)}
+                          onClick={() => handleToggleStarted(q.id, !q.is_published)}
                         >
-                          {q.is_published ? 'Unpublish' : 'Publish'}
+                          {q.is_published ? 'Pause' : 'Start'}
                         </button>
                         <button
                           type="button"
@@ -703,7 +721,7 @@ export const TeacherWeekFormPage: React.FC<{
                 onAdd={(item) => setSelectedQuestions((prev) => [...prev, item])}
               />
               <p className="muted-text">
-                Questions are added as drafts. To create a new question, save the week
+                Questions are added paused. To create a new question, save the week
                 first.
               </p>
             </div>
@@ -941,7 +959,7 @@ export const TeacherQuestionFormPage: React.FC<{
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            handleSubmit(false);
+            handleSubmit(isPublished);
           }}
           className="form-stack form-medium"
         >
@@ -1009,6 +1027,10 @@ export const TeacherQuestionFormPage: React.FC<{
               onChange={(e) => setConstraintsText(e.target.value)}
               disabled={isSaving}
             />
+            <p className="muted-text">
+              If each input must have only one answer, add: Exactly one valid answer exists. If
+              several answers are correct, add a checker on the Test Cases page instead.
+            </p>
           </div>
 
           <div className="form-row-2">
@@ -1144,10 +1166,10 @@ export const TeacherQuestionFormPage: React.FC<{
           <div className="form-actions-between">
             <button
               type="submit"
-              className="btn btn-secondary"
+              className={`btn ${isPublished ? 'btn-primary' : 'btn-secondary'}`}
               disabled={isSaving}
             >
-              {isSaving ? 'Saving...' : 'Save Draft'}
+              {isSaving ? 'Saving...' : 'Save'}
             </button>
             <button
               type="button"
@@ -1157,14 +1179,16 @@ export const TeacherQuestionFormPage: React.FC<{
             >
               {isSaving ? 'Saving...' : 'Save & Add Source Code'}
             </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={isSaving}
-              onClick={() => handleSubmit(true)}
-            >
-              {isSaving ? 'Publishing...' : 'Publish Question'}
-            </button>
+            {!isPublished && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={isSaving}
+                onClick={() => handleSubmit(true)}
+              >
+                {isSaving ? 'Saving...' : 'Save & Start'}
+              </button>
+            )}
           </div>
         </form>
       )}

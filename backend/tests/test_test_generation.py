@@ -16,6 +16,7 @@ from app.models.user import User
 from app.models.question import Question, QuestionSolution
 from app.schemas.execute import ExecutionStatus
 from app.services import ollama_client
+from app.services import answer_checker
 from app.services import grading_service
 from app.services import test_generation_prompts as prompts
 from app.services import test_generation_service as testgen
@@ -72,7 +73,7 @@ class Env:
         self.call("POST", f"{url}/generate-tests", user, 202)
         testgen.run_job(self.queued.pop())
         state = self.call("GET", f"{url}/generation", user)
-        assert state["job"]["status"] == expect_status, state["job"]
+        assert state["job"]["status"] == expect_status, state["job"]["report"] or state["job"]["error"]
         return state
 
     def submit(self, lab, url, code, language="python"):
@@ -122,6 +123,7 @@ def env(monkeypatch):
     monkeypatch.setattr(testgen, "SandboxSession", FakeSandbox)
     monkeypatch.setattr(grading_service, "session_factory", factory)
     monkeypatch.setattr(grading_service, "SandboxSession", FakeSandbox)
+    monkeypatch.setattr(answer_checker, "SandboxSession", FakeSandbox)
     monkeypatch.setattr("app.api.teacher_test_generation.SandboxSession", FakeSandbox)
     monkeypatch.setattr(testgen, "chat_json", FakeLLM())
 
@@ -426,6 +428,143 @@ def test_values_on_separate_lines_are_joined(env, monkeypatch):
     assert all(len(t["input_data"].splitlines()) == 2 for t in tests)
 
 
+DIGITS_CHECKER = """
+def validate(text):
+    lines = text.splitlines()
+    if len(lines) != 4:
+        raise ValueError("need 4 lines")
+    for count, row in ((lines[0], lines[1]), (lines[2], lines[3])):
+        digits = row.split()
+        if not 1 <= int(count) <= 100:
+            raise ValueError("size out of range")
+        if len(digits) != int(count) or any(d not in "0123456789" for d in digits):
+            raise ValueError("Second line must have exactly n1 digits between 0 and 9")
+    return True
+"""
+
+
+def test_digits_written_without_spaces_are_repaired(monkeypatch):
+    # The model joins the digits only for "maximum", as in "100" followed by "999...".
+    generator = (
+        "def generate(rng, category):\n"
+        "    if category == 'maximum':\n        return ['100', '9' * 100, '100', '9' * 100]\n"
+        "    n = 1 if category == 'minimum' else rng.randint(2, 9)\n"
+        "    row = lambda: ' '.join(str(rng.randint(0, 9)) for _ in range(n))\n"
+        "    return [str(n), row(), str(n), row()]"
+    )
+    edge = {"edge_inputs": [{"category": "special", "input": "1\n0\n1\n0"}]}
+    llm = FakeLLM(validator=DIGITS_CHECKER, generator=generator, edge=edge)
+    monkeypatch.setattr(testgen, "chat_json", llm)
+    monkeypatch.setattr(testgen, "SandboxSession", FakeSandbox)
+    monkeypatch.setattr(testgen, "PARALLEL_RUNS", 1)  # the fake replaces sys.stdin
+    code = (
+        "input()\na = int(input().replace(' ', '')[::-1])\n"
+        "input()\nb = int(input().replace(' ', '')[::-1])\nprint(*str(a + b)[::-1])"
+    )
+    pipeline = testgen.Pipeline(
+        Question(title="Add", problem_statement="?", constraints_text="1 <= n1, n2 <= 100"),
+        QuestionSolution(language="python", source_code=code),
+        [("3\n2 4 3\n3\n5 6 4", "7 0 8")],
+        42,
+        lambda **_: None,
+    )
+    tests = pipeline.run()
+    row = " ".join("9" * 100)
+    assert f"100\n{row}\n100\n{row}\n" in [
+        t.input_data for t in tests if t.category == "maximum"
+    ]
+    assert llm.count("generate(rng") == 1
+    assert not pipeline.needs_attention, pipeline.report.warnings
+
+
+@pytest.mark.parametrize(
+    ("text", "samples", "expected"),
+    [
+        ("3\n999\n", ["2\n1 2\n"], "3\n9 9 9\n"),
+        ("3\n9 9 9\n", ["2\n12\n"], "3\n999\n"),
+        ("12\n999\n", ["2\n10 2\n"], "12\n999\n"),  # values can have several digits
+        ("3\n999\n", ["1\n5\n"], "3\n999\n"),  # the sample does not show which is right
+        ("999\n", ["2\n1 2\n"], "999\n"),  # other number of lines
+        ("999\n", [], "999\n"),
+    ],
+)
+def test_match_sample_spacing(text, samples, expected):
+    assert testgen.match_sample_spacing(text, samples) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "samples", "expected"),
+    [
+        # The numbers are the middle line: N, numbers, target.
+        ("3\n1\n2\n3\n5\n", ["4\n2 7 11 15\n9\n"], "3\n1 2 3\n5\n"),
+        # Two lists, each with its own count.
+        ("2\n1\n2\n3\n4\n5\n6\n", ["3\n2 4 3\n3\n5 6 4\n"], "2\n1 2\n3\n4 5 6\n"),
+        # Both counts on the first line, and a value equal to a count in the first list.
+        ("1 2\n8\n9\n7\n", ["2 3\n3 1\n4 5 6\n"], "1 2\n8\n9 7\n"),
+        # Everything on one line.
+        ("3 1 2 3 5\n", ["4\n2 7 11 15\n9\n"], "3\n1 2 3\n5\n"),
+        # No count at all.
+        ("1\n2\n3\n5\n", ["2 7 11 15\n9\n"], "1 2 3\n5\n"),
+        ("3\n1\n2\n3\n", ["4\n2 7 11 15\n"], "3\n1 2 3\n"),
+    ],
+)
+def test_arrange_like_samples(text, samples, expected):
+    assert testgen.arrange_like_samples(text, samples)[0] == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "samples"),
+    [
+        ("3\n1 2 3\n5\n", ["4\n2 7 11 15\n9\n"]),  # already has the right lines
+        ("9 1 2\n", ["4\n2 7 11 15\n9\n"]),  # the count does not fit
+        ("1\n2\n", ["1\n", "1\n2\n3\n"]),  # the samples differ in lines
+        ("1\n2\n", []),
+    ],
+)
+def test_arrange_like_samples_gives_up(text, samples):
+    assert testgen.arrange_like_samples(text, samples) == []
+
+
+def test_numbers_written_one_per_line_are_repaired(monkeypatch):
+    checker = (
+        "def validate(text):\n"
+        "    lines = text.splitlines()\n"
+        "    if len(lines) != 3:\n"
+        "        raise ValueError('Input must have exactly 3 lines')\n"
+        "    if not 1 <= int(lines[0]) <= 1000 or len(lines[1].split()) != int(lines[0]):\n"
+        "        raise ValueError('wrong count')\n"
+        "    if any(not 1 <= int(v) <= 99 for v in text.split()[1:]):\n"
+        "        raise ValueError('value out of range')\n"
+        "    return True"
+    )
+    generator = (
+        "def generate(rng, category):\n"
+        "    n = {'minimum': 1, 'maximum': 1000}.get(category) or rng.randint(2, 30)\n"
+        "    return [str(n)] + [str(rng.randint(1, 99)) for _ in range(n)] + [str(rng.randint(1, 9))]"
+    )
+    edge = {"edge_inputs": [{"category": "special", "input": "2\n5 5\n5"}]}
+    llm = FakeLLM(validator=checker, generator=generator, edge=edge)
+    monkeypatch.setattr(testgen, "chat_json", llm)
+    monkeypatch.setattr(testgen, "SandboxSession", FakeSandbox)
+    monkeypatch.setattr(testgen, "PARALLEL_RUNS", 1)  # the fake replaces sys.stdin
+    pipeline = testgen.Pipeline(
+        Question(title="Count", problem_statement="?", constraints_text="1 <= n <= 1000\nvalues 1 to 99"),
+        QuestionSolution(
+            language="python",
+            source_code="input()\na = input().split()\nk = int(input())\nprint(sum(map(int, a)) * k)",
+        ),
+        [("4\n2 7 11 15\n9", "315")],
+        42,
+        lambda **_: None,
+    )
+    tests = pipeline.run()
+    assert len(tests) >= testgen.MIN_TESTS
+    assert {t.category for t in tests} >= {"minimum", "maximum", "random"}
+    assert any(t.input_data.startswith("1000\n") for t in tests if t.category == "maximum")
+    assert llm.count("generate(rng") == 1
+    assert not pipeline.needs_attention, pipeline.report.warnings
+
+
 def test_pieces_are_not_kept_when_one_is_invalid(monkeypatch):
     batch = FIXED_BRACKETS + "    return ['()', 'abc']"
     tests, pipeline, _ = _bracket_run(monkeypatch, batch)
@@ -441,7 +580,7 @@ def test_fixed_random_text_is_replaced_without_asking_again(monkeypatch):
     assert len(tests) >= testgen.MIN_TESTS
     assert len({t.input_data for t in tests}) == len(tests)
     assert {t.expected_output.strip() for t in tests} == {"true", "false"}
-    assert any("shuffling" in w for w in pipeline.report.warnings)
+    assert any("reordering" in w for w in pipeline.report.warnings)
 
 
 def test_fixed_random_numbers_are_sent_back(env, monkeypatch):
@@ -678,6 +817,73 @@ def test_ollama_reply_is_checked(monkeypatch):
 
 # --- Question form ---
 
+def test_approve_tests_one_by_one(env):
+    lab, week = env.lab_and_week()
+    url = env.ready_question(lab, week)
+    old = env.generate(url)["test_cases"]
+    approve = lambda test_id, expect=200: env.call(
+        "POST", f"{url}/generated-tests/{test_id}/approve", expect=expect
+    )
+    state = approve(old[0]["id"])
+    assert [t["status"] for t in state["test_cases"]] == ["approved"] + ["draft"] * (len(old) - 1)
+    approve(old[0]["id"], 409)
+    approve(99999, 404)
+    env.call("POST", f"{url}/generated-tests/approve")
+
+    # The old set counts until the new one has no drafts left.
+    tests = env.generate(url)["test_cases"]
+    drafts = [t for t in tests if t["status"] == "draft"]
+    for test in drafts[:-1]:
+        state = approve(test["id"])
+    assert len(state["test_cases"]) == len(old) + len(drafts)
+    state = env.call("DELETE", f"{url}/generated-tests/{drafts[-1]['id']}")
+    assert [t["id"] for t in state["test_cases"]] == [t["id"] for t in drafts[:-1]]
+
+    # Without a newly approved test, rejecting all drafts keeps the old set.
+    for test in [t for t in env.generate(url)["test_cases"] if t["status"] == "draft"]:
+        state = env.call("DELETE", f"{url}/generated-tests/{test['id']}")
+    assert [t["id"] for t in state["test_cases"]] == [t["id"] for t in drafts[:-1]]
+
+
+def test_delete_all_generated_tests(env):
+    lab, week1 = env.lab_and_week()
+    url1 = env.ready_question(lab, week1)
+    count = len(env.generate(url1)["test_cases"])
+    env.call("POST", f"{url1}/generated-tests/approve")
+    week2 = env.week(lab, 2, question_ids=[search(env)[0]["id"]])["id"]
+    slot = env.call("GET", f"/api/teacher/labs/{lab}/weeks/{week2}")["questions"][0]["id"]
+    url2 = f"/api/teacher/labs/{lab}/weeks/{week2}/questions/{slot}"
+
+    state = env.call("DELETE", f"{url2}/generated-tests")
+    assert state["test_cases"] == [] and len(state["all_tests"]) == 2  # entered by hand
+    assert len(env.call("GET", f"{url1}/generation")["test_cases"]) == count  # other week
+
+    env.call("POST", f"{url1}/generate-tests", expect=202)
+    env.call("DELETE", f"{url1}/generated-tests", expect=409)
+
+
+def test_paused_question_is_hidden_and_can_be_resumed(env):
+    lab, week = env.lab_and_week()
+    url = env.question(lab, week, is_published=True)
+    env.submit(lab, url, "print(6)")
+    student_url = url.replace("/teacher/", "/student/")
+    week_url = f"/api/student/labs/{lab}/weeks/{week}"
+    body = {"language": "python", "source_code": "print(7)"}
+    env.call("PUT", f"{student_url}/draft", "s1", json=body)
+
+    env.call("PATCH", f"{url}/publish", json={"is_published": False})
+    assert env.call("GET", week_url, "s1")["questions"] == []
+    env.call("GET", student_url, "s1", 404)
+    env.call("PUT", f"{student_url}/draft", "s1", 404, json=body)
+    refused = env.call("POST", f"{student_url}/submissions", "s1", 404, json=body)
+    assert "paused" in refused["detail"]
+
+    env.call("PATCH", f"{url}/publish", json={"is_published": True})
+    detail = env.call("GET", student_url, "s1")
+    assert (len(detail["submissions"]), len(detail["drafts"])) == (1, 1)
+    env.call("POST", f"{student_url}/submissions", "s1", 201, json=body)
+
+
 def test_saving_the_form_keeps_generated_tests(env):
     lab, week = env.lab_and_week()
     url = env.ready_question(lab, week)
@@ -798,6 +1004,10 @@ def test_students_cannot_reach_hidden_tests(env):
         ("POST", f"{url}/generated-tests/approve"),
         ("PUT", f"{url}/generated-tests/{tests[0]['id']}"),
         ("DELETE", f"{url}/generated-tests/{tests[0]['id']}"),
+        ("DELETE", f"{url}/generated-tests"),
+        ("PUT", f"{url}/checker"),
+        ("DELETE", f"{url}/checker"),
+        ("POST", f"{url}/generated-tests/{tests[0]['id']}/approve"),
     ):
         env.call(method, path, "s1", 403)
         assert env.client.request(method, path).status_code == 401
@@ -913,6 +1123,221 @@ def test_submission_without_tests_is_not_graded_and_failures_are_stored(env, mon
     monkeypatch.setattr(grading_service, "SandboxSession", broken)
     sub = env.submit(lab, url, SOLUTION)
     assert (sub["grading_status"], sub["score"]) == ("failed", None)
+
+
+PAIR_QUESTION = {
+    "constraints_text": "2 <= n <= 50, |a| <= 100",
+    "input_format": "n, then n integers, then the target",
+    "is_published": True,
+    "test_cases": [
+        {"input_data": "4\n1 1 1 1\n2", "expected_output": "0 1", "is_sample": True},
+        {"input_data": "2\n1 2\n9", "expected_output": "-1 -1", "is_sample": False},
+    ],
+}
+PAIR_CHECKER = """
+def check(input_text, expected, actual):
+    values = list(map(int, input_text.split()))
+    n, nums, target = values[0], values[1:-1], values[-1]
+    if expected.split() == ["-1", "-1"]:
+        return actual.split() == ["-1", "-1"]
+    i, j = map(int, actual.split())
+    return 0 <= i < n and 0 <= j < n and i != j and nums[i] + nums[j] == target
+"""
+
+
+def answers(first):
+    return f"n = int(input())\nprint({first!r} if n == 4 else '-1 -1')"
+
+
+def test_checker_accepts_any_correct_answer(env):
+    lab, week = env.lab_and_week()
+    url = env.question(lab, week, **PAIR_QUESTION)
+    assert env.submit(lab, url, answers("2 3"))["score"] == 7.5
+    state = env.call("PUT", f"{url}/checker", json={"source_code": PAIR_CHECKER})
+    assert (state["checker"], state["question_version"]) == (PAIR_CHECKER, 1)
+
+    assert env.submit(lab, url, answers("2 3"))["score"] == 15
+    for wrong in ("2 2", "0 9", "", "hello", "-1 -1"):
+        sub = env.submit(lab, url, answers(wrong))
+        assert [r["outcome"] for r in sub["grading_report"]["results"]] == ["wrong answer", "passed"]
+
+    student = env.call("GET", url.replace("/teacher/", "/student/"), "s1")
+    assert "def check" not in str(student)
+    assert env.call("DELETE", f"{url}/checker")["checker"] is None
+    assert env.submit(lab, url, answers("2 3"))["score"] == 7.5
+
+
+@pytest.mark.parametrize(
+    ("source", "problem"),
+    [
+        ("def check(a, b, c):\n    return False", "does not accept the expected output"),
+        ("def check(a, b, c):\n    return missing", "missing"),
+        ("def check(a, b, c):\n    return True", "accept anything"),
+        ("def other():\n    pass", "check"),
+        ("  ", "empty"),
+    ],
+)
+def test_broken_checker_is_not_saved(env, source, problem):
+    lab, week = env.lab_and_week()
+    url = env.question(lab, week, **PAIR_QUESTION)
+    refused = env.call("PUT", f"{url}/checker", expect=422, json={"source_code": source})
+    assert problem in str(refused["detail"])
+    assert env.call("GET", f"{url}/generation")["checker"] is None
+
+
+def test_checker_is_copied_to_a_version_and_not_shared(env):
+    lab, week1 = env.lab_and_week()
+    url1 = env.question(lab, week1, **PAIR_QUESTION)
+    env.call("PUT", f"{url1}/checker", json={"source_code": PAIR_CHECKER})
+    week2 = env.week(lab, 2, question_ids=[search(env)[0]["id"]])["id"]
+    slot = env.call("GET", f"/api/teacher/labs/{lab}/weeks/{week2}")["questions"][0]["id"]
+    url2 = f"/api/teacher/labs/{lab}/weeks/{week2}/questions/{slot}"
+    env.call("PUT", url2, json={**QUESTION, **PAIR_QUESTION, "title": "Renamed"})
+    assert env.call("GET", f"{url2}/generation")["checker"] == PAIR_CHECKER
+    env.call("DELETE", f"{url2}/checker")
+    assert env.call("GET", f"{url1}/generation")["checker"] == PAIR_CHECKER
+
+
+# --- Only one correct answer ---
+
+PAIR_VALIDATOR = """
+def validate(text):
+    lines = text.splitlines()
+    if len(lines) != 3 or len(lines[1].split()) != int(lines[0]) or int(lines[0]) < 2:
+        raise ValueError("format")
+    if any(abs(int(v)) > 100 for v in lines[1].split()):
+        raise ValueError("range")
+    if abs(int(lines[2])) > 200:
+        raise ValueError("target out of range")
+    return True
+"""
+PAIR_COUNTER = """
+def count_answers(text):
+    lines = text.splitlines()
+    seen, total = {}, 0
+    for v in map(int, lines[1].split()):
+        total += seen.get(int(lines[2]) - v, 0)
+        seen[v] = seen.get(v, 0) + 1
+    return total
+"""
+PAIR_GENERATOR = """
+def generate(rng, category):
+    n = {"minimum": 2, "maximum": 50}.get(category) or rng.randint(3, 20)
+    values = [rng.randint(-40, 40) for _ in range(n - 2)] + [rng.randint(60, 100), rng.randint(60, 100)]
+    target = values[-1] + values[-2]
+    if category == "random" and rng.random() < 0.2:
+        values, target = [1] * n, 2
+    rng.shuffle(values)
+    return [str(n), " ".join(map(str, values)), str(target)]
+"""
+PAIR_SOLUTION = (
+    "n = int(input())\na = list(map(int, input().split()))\nt = int(input())\n"
+    "print(next((f'{i} {j}' for i in range(n) for j in range(i + 1, n) if a[i] + a[j] == t),"
+    " '-1 -1'))"
+)
+
+
+def pair_question(env, monkeypatch, rule, counter=PAIR_COUNTER):
+    edge = {"edge_inputs": [
+        {"category": "special", "input": text}
+        for text in ("4\n1 1 1 1\n2", "3\n1 2 3\n100", "3\n1 2 50\n52")
+    ]}
+    llm = FakeLLM(PAIR_VALIDATOR, PAIR_GENERATOR, edge, edge, counter)
+    monkeypatch.setattr(testgen, "chat_json", llm)
+    lab, week = env.lab_and_week()
+    cases = [{"input_data": "3\n5 9 1\n14", "expected_output": "0 1", "is_sample": True}]
+    url = env.question(
+        lab, week, **{**PAIR_QUESTION, "test_cases": cases, "constraints_text": f"|a| <= 100\n{rule}"}
+    )
+    env.call("PUT", f"{url}/solution", json={"language": "python", "source_code": PAIR_SOLUTION})
+    return url, llm
+
+
+def count_pairs(text):
+    scope = {}
+    exec(PAIR_COUNTER, scope)
+    return scope["count_answers"](text)
+
+
+@pytest.mark.parametrize(
+    ("rule", "allowed"),
+    [
+        ("Exactly one valid pair exists.", {1}),
+        ("At most one valid pair exists.", {0, 1}),
+        ("Values are integers.", {0, 1, 6}),
+    ],
+)
+def test_inputs_with_several_answers_are_left_out(env, monkeypatch, rule, allowed):
+    url, llm = pair_question(env, monkeypatch, rule)
+    state = env.generate(url)
+    counts = {count_pairs(t["input_data"]) for t in state["test_cases"]}
+    assert counts <= allowed or allowed == {0, 1, 6}
+    assert (max(counts) > 1) == (6 in allowed) and (0 in counts) == (0 in allowed)
+    assert len(state["test_cases"]) >= 20
+    assert llm.count("count_answers(text)") == (0 if 6 in allowed else 1)
+    if 6 in allowed:
+        return
+    # The format checker is not told about the rule, because it must not solve the problem.
+    assert "valid pair" not in llm.calls[0][1][1]["content"]
+    assert state["job"]["report"]["answer_rule"]["script"] == PAIR_COUNTER
+    test_url = f"{url}/generated-tests/{state['test_cases'][0]['id']}"
+    several = {"input_data": "3\n7 7 7\n14"}
+    assert "3 correct answers" in env.call("PUT", test_url, expect=400, json=several)["detail"]
+    env.call("PUT", test_url, json={**several, "ignore_constraints": True})
+
+
+def test_valid_inputs_of_several_attempts_are_combined(env, monkeypatch):
+    # Each script is wrong for one category, but together they cover all of them.
+    def broken_for(category):
+        return PAIR_GENERATOR.replace(
+            "    n = {", f"    if category == '{category}':\n        return ['x']\n    n = {{"
+        )
+
+    url, llm = pair_question(env, monkeypatch, "Exactly one valid pair exists.")
+    llm.replies["generate(rng"] = [{"script": broken_for(c)} for c in ("maximum", "minimum")]
+    state = env.generate(url)
+    assert llm.count("generate(rng") == 2
+    assert {t["category"] for t in state["test_cases"]} == set(prompts.CATEGORIES)
+
+
+def test_known_inputs_are_varied_when_the_generator_never_works(env, monkeypatch):
+    url, llm = pair_question(env, monkeypatch, "Exactly one valid pair exists.")
+    llm.replies["generate(rng"] = [{"script": "def generate(rng, category):\n    return ['x']"}]
+    state = env.generate(url, expect_status="needs_attention")
+    assert llm.count("generate(rng") == 9
+    inputs = [t["input_data"] for t in state["test_cases"]]
+    assert len(set(inputs)) == len(inputs) >= 20
+    assert {count_pairs(text) for text in inputs} == {1}
+
+
+def test_escaped_line_breaks_in_a_script_are_repaired():
+    script = "def f(text):\n    return text.split('\\n')"
+    assert prompts.ScriptReply(script=script).script == script
+    assert prompts.ScriptReply(script="def f(x):\\n    return x").script == "def f(x):\n    return x"
+
+
+def test_unusable_answer_counter_is_flagged(env, monkeypatch):
+    wrong = "def count_answers(text):\n    return 5"
+    url, llm = pair_question(env, monkeypatch, "Exactly one valid pair exists.", counter=wrong)
+    state = env.generate(url, expect_status="needs_attention")
+    assert llm.count("count_answers(text)") == 9 and state["test_cases"]
+    assert any("counts the correct answers" in w for w in state["job"]["report"]["warnings"])
+
+
+@pytest.mark.parametrize(
+    ("constraints", "expected"),
+    [
+        ("1 <= n\nOnly one valid answer exists.\nn <= 9", (1, "1 <= n\nn <= 9")),
+        ("1 <= n <= 5, exactly one solution", (1, "1 <= n <= 5")),
+        ("At most one valid pair exists.", (0, "None given.")),
+        ("The answer is unique.", (1, "None given.")),
+        ("All elements are unique", None),
+        ("Each line has exactly one integer", None),
+    ],
+)
+def test_find_answer_rule(constraints, expected):
+    rule = prompts.find_answer_rule(constraints)
+    assert (rule and (rule.minimum, rule.other_constraints)) == expected
 
 
 def test_students_cannot_change_weights_or_regrade(env):
