@@ -10,6 +10,7 @@ from app.api.auth import router as auth_router
 from app.api.admin import router as admin_router
 from app.api.teacher import router as teacher_router
 from app.api.teacher_weekly import router as teacher_weekly_router
+from app.api.teacher_test_generation import router as teacher_test_generation_router
 from app.api.student import router as student_router
 from app.api.student_weekly import router as student_weekly_router
 from app.api.study_materials import router as study_materials_router
@@ -43,6 +44,19 @@ async def lifespan(app: FastAPI):
             f"Docker unavailable at startup, warm pool disabled: {e}"
         )
 
+    from app.services.grading_service import resume_interrupted_grading
+    from app.services.test_generation_service import fail_interrupted_jobs
+
+    for recover in (fail_interrupted_jobs, resume_interrupted_grading):
+        try:
+            recover()
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning(
+                f"Startup step {recover.__name__} failed "
+                f"(have migrations 003 and 004 been applied?): {e}"
+            )
+
     yield  # application runs here
 
     pool_registry.shutdown()
@@ -72,6 +86,7 @@ app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(teacher_router)
 app.include_router(teacher_weekly_router)
+app.include_router(teacher_test_generation_router)
 app.include_router(student_router)
 app.include_router(student_weekly_router)
 app.include_router(study_materials_router)

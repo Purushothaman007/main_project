@@ -24,6 +24,10 @@ export interface WeekUpsertRequest {
   is_published: boolean;
 }
 
+export interface WeekCreateRequest extends WeekUpsertRequest {
+  question_ids: number[];
+}
+
 export interface TeacherWeekSummary {
   id: number;
   lab_id: number;
@@ -43,6 +47,9 @@ export interface TeacherQuestionSummary {
   sequence_number: number;
   is_published: boolean;
   test_case_count: number;
+  question_version: number;
+  hidden_test_count: number;
+  pending_test_count: number;
   created_at: string;
 }
 
@@ -54,6 +61,7 @@ export interface TeacherWeekDetail {
   title: string;
   instructions: string | null;
   is_published: boolean;
+  is_owner: boolean;
   created_at: string;
   questions: TeacherQuestionSummary[];
 }
@@ -63,6 +71,7 @@ export interface TestCaseInput {
   expected_output: string;
   is_sample: boolean;
   sequence_number?: number;
+  weight: number;
 }
 
 export interface TestCaseItem {
@@ -71,6 +80,10 @@ export interface TestCaseItem {
   expected_output: string;
   is_sample: boolean;
   sequence_number: number;
+  weight: number;
+  source: 'teacher' | 'generated';
+  category: TestCategory | null;
+  status: 'draft' | 'approved' | 'stale';
 }
 
 export interface QuestionUpsertRequest {
@@ -99,10 +112,29 @@ export interface TeacherQuestionDetail {
   sequence_number: number;
   is_published: boolean;
   created_at: string;
+  bank_question_id: number;
+  question_version: number;
+  has_solution: boolean;
   test_cases: TestCaseItem[];
 }
 
-export interface TeacherSubmissionItem {
+export interface GradingResult {
+  number: number;
+  is_sample: boolean;
+  outcome: string;
+  weight: number;
+  points: number;
+}
+
+/** grading_status is null when the question has no test cases to score with. */
+export interface SubmissionScore {
+  grading_status: 'queued' | 'running' | 'done' | 'failed' | null;
+  score: number | null;
+  max_score: number | null;
+  grading_report: { passed: number; total: number; results: GradingResult[] } | null;
+}
+
+export interface TeacherSubmissionItem extends SubmissionScore {
   id: number;
   question_id: number;
   question_title: string;
@@ -153,7 +185,7 @@ export interface StudentSampleTestCase {
   sequence_number: number;
 }
 
-export interface StudentSubmissionItem {
+export interface StudentSubmissionItem extends SubmissionScore {
   id: number;
   question_id: number;
   language: string;
@@ -206,4 +238,69 @@ export interface CreateSubmissionRequest {
   source_code: string;
   status: string;
   execution_result?: Record<string, unknown> | null;
+}
+
+export type TestCategory = 'minimum' | 'maximum' | 'random' | 'special';
+
+export interface QuestionBankItem {
+  id: number;
+  title: string;
+  problem_statement: string;
+  constraints_text: string | null;
+  version: number;
+  author_name: string | null;
+  has_solution: boolean;
+  hidden_test_count: number;
+  week_count: number;
+}
+
+export interface QuestionSolution {
+  language: SupportedLanguage;
+  source_code: string;
+}
+
+export interface QuestionTest {
+  id: number;
+  input_data: string;
+  expected_output: string;
+  source: 'teacher' | 'generated';
+  is_sample: boolean;
+  weight: number;
+  job_id: number | null;
+  category: TestCategory | null;
+  status: 'draft' | 'approved' | 'stale';
+  sequence_number: number;
+}
+
+export interface GenerationJob {
+  id: number;
+  status: 'queued' | 'running' | 'completed' | 'needs_attention' | 'failed';
+  step: string | null;
+  error: string | null;
+  seed: number;
+  model: string | null;
+  generator_script: string | null;
+  validator_script: string | null;
+  report: { warnings: string[]; counts: Record<string, number> } | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface GenerationState {
+  title: string;
+  question_version: number;
+  is_published: boolean;
+  sample_count: number;
+  has_constraints: boolean;
+  solution: QuestionSolution | null;
+  job: GenerationJob | null;
+  points: number;
+  submission_count: number;
+  test_cases: QuestionTest[];
+}
+
+export interface TestSettingsChange {
+  id: number;
+  is_sample?: boolean;
+  weight?: number;
 }

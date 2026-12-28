@@ -36,6 +36,7 @@ interface StudyMaterialsPanelProps {
   labId: number;
   weekId: number;
   id?: string;
+  canDelete?: boolean;
 }
 
 const formatUploadedDate = (isoString: string): string => {
@@ -60,6 +61,7 @@ export const StudyMaterialsPanel: React.FC<StudyMaterialsPanelProps> = ({
   labId,
   weekId,
   id,
+  canDelete = true,
 }) => {
   const isTeacher = mode === 'teacher';
 
@@ -604,7 +606,7 @@ export const StudyMaterialsPanel: React.FC<StudyMaterialsPanelProps> = ({
                     )}
                     Download
                   </button>
-                  {isTeacher && (
+                  {isTeacher && canDelete && (
                     <button
                       type="button"
                       className="btn btn-danger-outline btn-sm material-btn-icon"

@@ -11,6 +11,7 @@ import {
   StudentQuestionDetail,
   StudentSubmissionItem,
 } from '../types/weeklyLab';
+import { ScoreDetails, ScoreText } from './SubmissionScore';
 
 interface QuestionDescriptionPanelProps {
   question: StudentQuestionDetail;
@@ -296,6 +297,8 @@ export const QuestionDescriptionPanel: React.FC<
                       <span className="ws-submission-time">
                         {formatDateTime(sub.submitted_at)}
                       </span>
+                      <ScoreText submission={sub} />
+                      <ScoreDetails submission={sub} />
                     </div>
                     <button
                       type="button"

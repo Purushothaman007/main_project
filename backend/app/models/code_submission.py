@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
@@ -8,6 +9,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     func,
@@ -62,4 +64,12 @@ class CodeSubmission(Base):
         DateTime(timezone=True),
         nullable=False,
         server_default=func.current_timestamp(),
+    )
+    # NULL when there is nothing to grade, otherwise queued | running | done | failed
+    grading_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    score: Mapped[Decimal | None] = mapped_column(Numeric(8, 2), nullable=True)
+    max_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    grading_report: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=True,
     )

@@ -35,6 +35,11 @@ class WeekUpsertRequest(BaseModel):
         return _clean_optional_text(value)
 
 
+class WeekCreateRequest(WeekUpsertRequest):
+    # Existing bank questions to place in the new week, in order.
+    question_ids: list[int] = Field(default_factory=list, max_length=100)
+
+
 class TeacherWeekSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -58,6 +63,11 @@ class TeacherQuestionSummary(BaseModel):
     sequence_number: int
     is_published: bool
     test_case_count: int = 0
+    question_version: int = 1
+    # Approved test cases students cannot see.
+    hidden_test_count: int = 0
+    # Generated test cases waiting for approval or outdated by an edit.
+    pending_test_count: int = 0
     created_at: datetime
 
 
@@ -69,6 +79,7 @@ class TeacherWeekDetailResponse(BaseModel):
     title: str
     instructions: str | None
     is_published: bool
+    is_owner: bool = True
     created_at: datetime
     questions: list[TeacherQuestionSummary]
 
@@ -82,6 +93,7 @@ class TestCaseInput(BaseModel):
     expected_output: str = Field(..., min_length=1)
     is_sample: bool = Field(default=True)
     sequence_number: int | None = Field(default=None, ge=1)
+    weight: int = Field(default=1, ge=0, le=100)
 
     @field_validator("expected_output")
     @classmethod
@@ -99,6 +111,10 @@ class TestCaseResponse(BaseModel):
     expected_output: str
     is_sample: bool
     sequence_number: int
+    source: str = "teacher"
+    category: str | None = None
+    status: str = "approved"
+    weight: int = 1
 
 
 class QuestionUpsertRequest(BaseModel):
@@ -148,6 +164,9 @@ class TeacherQuestionDetailResponse(BaseModel):
     sequence_number: int
     is_published: bool
     created_at: datetime
+    bank_question_id: int
+    question_version: int
+    has_solution: bool
     test_cases: list[TestCaseResponse]
 
 
@@ -164,6 +183,10 @@ class TeacherSubmissionItem(BaseModel):
     source_code: str
     status: str
     execution_result: dict[str, Any] | None
+    grading_status: str | None = None
+    score: float | None = None
+    max_score: int | None = None
+    grading_report: dict[str, Any] | None = None
     submitted_at: datetime
 
 
@@ -217,6 +240,10 @@ class StudentSubmissionItem(BaseModel):
     source_code: str
     status: str
     execution_result: dict[str, Any] | None
+    grading_status: str | None = None
+    score: float | None = None
+    max_score: int | None = None
+    grading_report: dict[str, Any] | None = None
     submitted_at: datetime
 
 

@@ -101,6 +101,91 @@ Open `http://localhost:3000` in your browser.
 
 ---
 
+## Question Bank & Test Case Generation
+
+Teachers can reuse questions across weeks and generate hidden test cases from their own solution.
+
+### Setup
+
+1. **Database:** back up the database, then run `backend/migrations/003_question_bank.sql` once
+   (after `001` and `002`), for example in the Supabase SQL editor. Restart the backend with this
+   version of the code right after; the older backend cannot create questions on the new schema.
+   Then run `backend/migrations/004_test_weights_and_scores.sql` (test weights and scores).
+2. **Model:** install [Ollama](https://ollama.com) and run `ollama pull qwen2.5-coder:7b`.
+3. **Sandbox:** Docker must be running with the three images from the Quickstart.
+
+Optional settings in `backend/.env` (defaults shown):
+
+```env
+TESTGEN_BASE_URL=http://localhost:11434
+TESTGEN_MODEL=qwen2.5-coder:14b
+TESTGEN_TIMEOUT_SEC=300
+TESTGEN_SEED=42
+```
+
+When the backend runs in Docker Compose, use `TESTGEN_BASE_URL=http://host.docker.internal:11434`.
+
+### How it works
+
+`Details -> Source code -> Generate -> Review`. A background thread runs one job at a time:
+
+1. The teacher's code must reproduce every sample, or the job stops and shows the difference.
+2. The model writes a constraint checker, about 8 edge inputs and a seeded input generator.
+   An unchanged question reuses the checker from its last clean run.
+3. Inputs that are invalid, duplicated or over 100 KB are removed.
+4. The teacher's code runs twice on each input. That output is the expected output; the model
+   never supplies one. Inputs that crash the code or give unstable output are left out.
+5. Up to 30 tests are kept across minimum, maximum, special and random. Fewer than 20, or a
+   missing category, flags the job for the teacher.
+6. The constraint checker must also reject samples changed to break the limits. A script that
+   fails its checks goes back to the model with the error, at most twice.
+
+### Speed
+
+Most of the time is the model writing, so the GPU decides it. On a 4 GB RTX 2050, `qwen2.5-coder:7b`
+takes about 1 to 2.5 minutes per question. `qwen2.5-coder:3b` is faster but is not recommended: in
+our trials it could not write a working constraint checker for most questions. The model stays
+loaded for 30 minutes after each job, and the teacher's code runs in 4 containers at once.
+
+### Samples, weights and scores
+
+On the **Test Cases** page, each test case has a **Sample test case** checkbox (students see its input
+and output) and a **Weight** (whole number, 0 to 100, default 1).
+
+`marks for a test = its weight / sum of all approved tests' weights x the question's points`
+
+For example, weights 1, 3 and 1 on a 20-point question give 4, 12 and 4 marks. Equal weights give equal
+marks, and weight 0 means the test is not counted.
+
+- Saving a submission runs it on every approved test in the sandbox and adds up the marks of the
+  tests that pass. Students see their score and which tests passed, never hidden inputs or outputs.
+- Existing scores do not change when weights or tests change. Click **Score Again** to update them;
+  this also scores submissions made before this feature existed.
+- A question without approved tests is not scored.
+
+Rules worth knowing:
+
+- Generated tests are drafts until approved. A question can be published without them.
+- Editing a question that is published, has submissions, or is in another week creates a new
+  version for the current week only. Changing its formats, constraints, samples or solution marks
+  generated tests as outdated.
+- Teachers can search their own questions and those in labs shared with them.
+- Run a single backend process: jobs live in that process, and a restart marks active ones failed.
+
+### Tests
+
+```powershell
+cd backend
+# Fast: fake model and sandbox
+pytest tests/test_test_generation.py
+# Needs Docker (the migration test downloads postgres:16-alpine)
+pytest tests/test_test_generation_sandbox.py tests/test_question_bank_migration.py
+# Needs Docker and Ollama, takes several minutes
+$env:TESTGEN_LIVE = "1"; pytest -s tests/test_test_generation_ollama.py
+```
+
+---
+
 ## Authentication & Admin API
 
 ### `GET /health/db`

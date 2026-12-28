@@ -4,6 +4,29 @@ export interface Lab {
   description: string | null;
   join_code: string;
   created_at: string;
+  teacher_id: number;
+  owner_name: string;
+  is_owner: boolean;
+  co_teacher_count: number;
+}
+
+export interface LabTeacher {
+  id: number;
+  name: string;
+  email: string;
+  is_owner: boolean;
+  added_at: string | null;
+}
+
+export interface AvailableTeacher {
+  id: number;
+  name: string;
+  email: string;
+}
+
+export interface AddLabTeacherRequest {
+  email?: string;
+  teacher_id?: number;
 }
 
 export interface CreateLabRequest {
@@ -23,6 +46,7 @@ export interface StudentLabItem {
   name: string;
   description: string | null;
   teacher_name: string;
+  co_teacher_names?: string[];
   joined_at: string;
 }
 
