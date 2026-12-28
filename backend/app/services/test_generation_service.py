@@ -3,11 +3,15 @@
 Expected outputs always come from running the teacher's code in the sandbox.
 The LLM only ever supplies inputs and helper scripts.
 """
+import hashlib
 import json
+import queue
 import random
 import re
+import time
 from collections import Counter, deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -32,6 +36,7 @@ MAX_TESTS = 30
 MAX_SCRIPT_RETRIES = 2
 # Above this share of identical expected outputs, the teacher gets a warning.
 MAX_SAME_OUTPUT_SHARE = 0.75
+PARALLEL_RUNS = 4  # containers that run the teacher's code at the same time
 MAX_ANSWER_PROBES = 3
 MAX_REORDERED_TESTS = 10
 MAX_BATCH_PIECES = 20
@@ -74,9 +79,15 @@ class AcceptedTest:
 class Report:
     warnings: list[str] = field(default_factory=list)
     counts: Counter = field(default_factory=Counter)
+    # Set when the constraint checker passed every check, so a later run can reuse it.
+    validator_key: str | None = None
 
     def as_dict(self) -> dict:
-        return {"warnings": self.warnings, "counts": dict(self.counts)}
+        return {
+            "warnings": self.warnings,
+            "counts": dict(self.counts),
+            "validator_key": self.validator_key,
+        }
 
 
 # --- Text helpers ---
@@ -223,6 +234,73 @@ def _generate_inputs(generator_script: str, seed: int) -> list[dict[str, str]]:
 
 # --- Running the teacher's code ---
 
+class ProgramPool:
+    """Several sandbox containers with the same program, so inputs can run at the same time.
+
+    The first container starts at once and shows compile errors. The others start in the
+    background while the model is writing.
+    """
+
+    def __init__(self, language: str, source_code: str, size: int):
+        self.size = size
+        self._new_session = lambda: SandboxSession(language, source_code)
+        self._idle: queue.Queue = queue.Queue()
+        self._sessions: list = []
+        self._starter = ThreadPoolExecutor(max_workers=max(1, size - 1))
+
+    def __enter__(self) -> "ProgramPool":
+        try:
+            self._add()
+        except BaseException:
+            self._starter.shutdown()
+            raise
+        for _ in range(self.size - 1):
+            self._starter.submit(self._add_extra)
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._starter.shutdown(wait=True, cancel_futures=True)
+        for session in self._sessions:
+            session.__exit__(None, None, None)
+
+    def _add(self) -> None:
+        session = self._new_session()
+        session.__enter__()
+        self._sessions.append(session)
+        self._idle.put(session)
+
+    def _add_extra(self) -> None:
+        try:
+            self._add()
+        except Exception as exc:
+            logger.warning(f"[TestGen] Continuing with fewer containers: {exc}")
+
+    def run(self, stdin: str) -> RunResult:
+        session = self._idle.get()
+        try:
+            return session.run(stdin)
+        finally:
+            self._idle.put(session)
+
+
+def compute_expected_outputs(
+    program: ProgramPool | SandboxSession, inputs: list[str]
+) -> list[str | ValueError]:
+    """The output for each input, or the ValueError that says why there is none."""
+
+    def compute(text: str) -> str | ValueError:
+        try:
+            return compute_expected_output(program, text)
+        except ValueError as exc:
+            return exc
+
+    size = getattr(program, "size", 1)
+    if size == 1:
+        return [compute(text) for text in inputs]
+    with ThreadPoolExecutor(max_workers=size) as executor:
+        return list(executor.map(compute, inputs))
+
+
 def compute_expected_output(program: SandboxSession, input_data: str) -> str:
     """Run the teacher's code twice. Raises ValueError if there is no usable output."""
     first = program.run(input_data)
@@ -266,6 +344,7 @@ class Pipeline:
         samples: list[tuple[str, str]],
         seed: int,
         on_progress: Callable[..., None],
+        known_validators: dict[str, str] | None = None,
     ):
         self.solution = solution
         self.samples = samples
@@ -280,11 +359,19 @@ class Pipeline:
         self.shown_samples = shown_samples = [text.rstrip() for text in self.sample_inputs]
         self.description = prompts.describe_question(question, shown_samples, solution)
         self.input_description = prompts.describe_input(question, shown_samples)
+        self.validator_task = prompts.validator_task(shown_samples)
+        # Earlier checkers by key. The key changes when anything the checker depends on changes.
+        self.known_validators = known_validators or {}
+        self.validator_key = hashlib.sha256(
+            f"{self.validator_task}\n{self.input_description}".encode()
+        ).hexdigest()
 
     def run(self) -> list[AcceptedTest]:
         self.on_progress(step="Checking your code against the samples")
         try:
-            with SandboxSession(self.solution.language, self.solution.source_code) as program:
+            with ProgramPool(
+                self.solution.language, self.solution.source_code, PARALLEL_RUNS
+            ) as program:
                 _check_samples(program, self.samples)
                 validator = self._write_validator(program)
                 self.on_progress(validator_script=validator)
@@ -303,6 +390,7 @@ class Pipeline:
         error = ""
         for attempt in range(MAX_SCRIPT_RETRIES + 1):
             reply = None
+            started = time.monotonic()
             try:
                 reply = chat_json(
                     messages,
@@ -311,6 +399,7 @@ class Pipeline:
                     # At a low temperature the model repeats the same mistake word for word.
                     temperature=0.2 + 0.3 * attempt,
                 )
+                logger.info(f"[TestGen] The model answered in {time.monotonic() - started:.0f}s")
                 return check(reply)
             except (LLMResponseError, ScriptError) as exc:
                 error = str(exc)
@@ -400,10 +489,19 @@ class Pipeline:
                     )
             return reply.script
 
+        known = self.known_validators.get(self.validator_key)
+        if known:
+            try:
+                self.report.validator_key = self.validator_key
+                return check(prompts.ScriptReply(script=known))
+            except ScriptError:
+                fallback = None
+        self.report.validator_key = None
+
+        task = self.validator_task + prompts.also_valid([text for text, _ in answer_probes])
         try:
-            script = self._ask(
-                self.input_description, prompts.VALIDATOR_TASK, prompts.ScriptReply, check
-            )
+            script = self._ask(self.input_description, task, prompts.ScriptReply, check)
+            self.report.validator_key = self.validator_key
         except ScriptError as exc:
             if fallback is None:
                 raise PipelineStop(
@@ -472,17 +570,12 @@ class Pipeline:
         self.on_progress(step="Asking for inputs with other answers")
 
         def with_other_answer(inputs: list[str]) -> list[AcceptedTest]:
-            found = []
-            for text in dict.fromkeys(inputs):
-                if text in seen:
-                    continue
-                try:
-                    output = compute_expected_output(program, text)
-                except ValueError:
-                    continue
-                if output != common:
-                    found.append(AcceptedTest("special", text, output))
-            return found
+            texts = [text for text in dict.fromkeys(inputs) if text not in seen]
+            return [
+                AcceptedTest("special", text, output)
+                for text, output in zip(texts, compute_expected_outputs(program, texts))
+                if isinstance(output, str) and output != common
+            ]
 
         def check(reply: prompts.EdgeInputsReply) -> list[AcceptedTest]:
             found = with_other_answer(
@@ -494,24 +587,29 @@ class Pipeline:
                 )
             return found
 
-        examples = [_preview(t.input_data, 100) for t in tests if t.expected_output == common]
-        task = prompts.CONTRAST_TASK.format(
-            output=_preview(common, 100), inputs="\n---\n".join(examples[:3])
-        )
-        try:
-            extra = self._ask(self.description, task, prompts.EdgeInputsReply, check)
-        except ScriptError:
-            # Reorder the characters of known inputs instead. The caller reports it if this
-            # does not help either.
-            texts = [
-                text
-                for test in tests
-                if len(test.input_data) <= 1000
-                for text in reordered_inputs(test.input_data)
-            ][:MAX_TESTS]
-            reasons = self._validate(validator, texts)
-            extra = with_other_answer([t for t, reason in zip(texts, reasons) if reason is None])
-            extra = extra[:MAX_REORDERED_TESTS]
+        # Reordering the characters of known inputs takes a second. Ask the model, which takes
+        # much longer, only if that does not give enough other answers.
+        texts = [
+            text
+            for test in tests
+            if len(test.input_data) <= 1000
+            for text in reordered_inputs(test.input_data)
+        ][:MAX_TESTS]
+        reasons = self._validate(validator, texts) if texts else []
+        extra = with_other_answer([t for t, reason in zip(texts, reasons) if reason is None])
+        extra = extra[:MAX_REORDERED_TESTS]
+        others = len(tests) - count + len(extra)
+        total = min(MAX_TESTS, len(tests) + len(extra))
+        if others < total * (1 - MAX_SAME_OUTPUT_SHARE):
+            examples = [_preview(t.input_data, 100) for t in tests if t.expected_output == common]
+            task = prompts.CONTRAST_TASK.format(
+                output=_preview(common, 100), inputs="\n---\n".join(examples[:3])
+            )
+            seen = seen | {test.input_data for test in extra}
+            try:
+                extra += self._ask(self.description, task, prompts.EdgeInputsReply, check)
+            except ScriptError:
+                pass  # the caller reports the one-sided answers
         # Make room by dropping ordinary inputs that have the common answer.
         excess = len(tests) + len(extra) - MAX_TESTS
         for test in reversed(tests):
@@ -542,11 +640,12 @@ class Pipeline:
                 if "error" in result
             }
             reasons = self._validate(validator, [c.input_data for c in produced])
-            self._split_batches(validator, produced, reasons)
+            self._repair_lines(validator, produced, reasons)
             valid = [c for c, reason in zip(produced, reasons) if reason is None]
             if len({c.input_data for c in valid}) > len({c.input_data for c in best}):
                 best, best_script = valid, reply.script
             self._check_generator_coverage(produced, reasons, crashes)
+            self._check_variety(validator, valid)
             best, best_script = valid, reply.script  # passed every check
 
         task = prompts.GENERATOR_TASK.format(
@@ -564,27 +663,40 @@ class Pipeline:
         self.report.counts["invalid_removed"] += len(GENERATOR_PLAN) - len(best)
         return best
 
-    def _split_batches(
+    def _repair_lines(
         self, validator: str, produced: list[Candidate], reasons: list[str | None]
     ) -> None:
-        """Repair, in place, rejected inputs that are really several inputs joined together.
+        """Repair, in place, rejected inputs that have more lines than every sample.
 
-        Small models often return a list of inputs where one input was asked for. When every
-        sample has the same number of lines, cut the text into pieces of that size and keep one
-        piece, provided that every piece is valid.
+        Small models make two mistakes with the list of lines. They return several inputs at
+        once, so cut the text into inputs and keep one, provided that all are valid. Or they put
+        each value of the last row on its own line, so join those lines.
         """
         line_counts = {len(sample.splitlines()) for sample in self.sample_inputs}
         if len(line_counts) != 1 or 0 in line_counts:
             return
         size = line_counts.pop()
         batches: dict[int, list[str]] = {}
+        joined: dict[int, str] = {}
         for index, (candidate, reason) in enumerate(zip(produced, reasons)):
             lines = candidate.input_data.splitlines()
-            if reason is not None and len(lines) > size and len(lines) % size == 0:
+            if reason is None or len(lines) <= size:
+                continue
+            joined[index] = normalize_input(
+                "\n".join([*lines[: size - 1], " ".join(lines[size - 1 :])])
+            )
+            if len(lines) % size == 0:
                 batches[index] = [
                     normalize_input("\n".join(lines[start : start + size]))
                     for start in range(0, min(len(lines), size * MAX_BATCH_PIECES), size)
                 ]
+        if not joined:
+            return
+        for index, verdict in zip(joined, self._validate(validator, list(joined.values()))):
+            if verdict is None:
+                produced[index] = Candidate(produced[index].category, joined[index])
+                reasons[index] = None
+                batches.pop(index, None)
         if not batches:
             return
         verdicts = iter(
@@ -618,52 +730,59 @@ class Pipeline:
                     f"Its lines have these lengths: {_line_lengths(candidate.input_data)}"
                 )
             longest[category] = max(len(c.input_data) for c, r in group if r is None)
-        random_inputs = [
-            c.input_data for c, r in zip(produced, reasons) if c.category == "random" and r is None
-        ]
-        if len(set(random_inputs)) * 2 < len(random_inputs):
-            raise ScriptError(
-                f'{len(random_inputs)} calls of generate(rng, "random") gave only '
-                f"{len(set(random_inputs))} different input(s), such as:\n"
-                f"{_preview(random_inputs[0])}\n"
-                "Do not return fixed text. Pick a random size with rng.randint and build the input "
-                "from random parts with rng.choice, so that every call gives a new input."
-            )
         if longest["maximum"] * 2 < longest["random"]:
             raise ScriptError(
                 'generate(rng, "maximum") returned much smaller inputs than "random". It must use '
                 "the largest sizes the constraints allow."
             )
 
-    def _top_up(
-        self, program: SandboxSession, validator: str, tests: list[AcceptedTest], seen: set[str]
-    ) -> list[AcceptedTest]:
-        """Fill up to MIN_TESTS by shuffling the characters of known text inputs."""
-        sources = [t for t in self.sample_inputs + [t.input_data for t in tests] if len(t) <= 1000]
-        if len(tests) >= MIN_TESTS or not sources:
-            return tests
+    def _check_variety(self, validator: str, valid: list[Candidate]) -> None:
+        """Reject a "random" category that returns fixed text, unless shuffling can replace it."""
+        inputs = [c.input_data for c in valid if c.category == "random"]
+        if len(set(inputs)) * 2 >= len(inputs):
+            return
+        known = self.sample_inputs + [c.input_data for c in valid]
+        if len(self._shuffled_inputs(validator, known, set(known))) >= MIN_TESTS:
+            return  # _top_up makes the random tests, which is much faster than a retry
+        raise ScriptError(
+            f'{len(inputs)} calls of generate(rng, "random") gave only {len(set(inputs))} '
+            f"different input(s), such as:\n{_preview(inputs[0])}\n"
+            "Do not return fixed text. Pick a random size with rng.randint and build the input "
+            "from random parts with rng.choice, so that every call gives a new input."
+        )
+
+    def _shuffled_inputs(self, validator: str, known: list[str], seen: set[str]) -> list[str]:
+        """New valid inputs made by shuffling the characters of known text inputs."""
+        sources = [text for text in dict.fromkeys(known) if len(text) <= 1000]
         rng = random.Random(self.seed)
         texts: dict[str, None] = {}
-        for index in range(MAX_TESTS * 5):
+        for index in range(MAX_TESTS * 5 if sources else 0):
             text = _reorder_words(
                 sources[index % len(sources)], lambda word: "".join(rng.sample(word, len(word)))
             )
             if text not in seen:
                 texts[text] = None
-        candidates = list(texts)
-        if not candidates:  # numbers only, nothing to shuffle
+        if not texts:  # numbers only, nothing to shuffle
+            return []
+        reasons = self._validate(validator, list(texts))
+        return [text for text, reason in zip(texts, reasons) if reason is None]
+
+    def _top_up(
+        self, program: SandboxSession, validator: str, tests: list[AcceptedTest], seen: set[str]
+    ) -> list[AcceptedTest]:
+        """Fill up to MIN_TESTS by shuffling the characters of known text inputs."""
+        needed = MIN_TESTS - len(tests)
+        if needed <= 0:
             return tests
-        extra: list[AcceptedTest] = []
-        for text, reason in zip(candidates, self._validate(validator, candidates)):
-            if len(tests) + len(extra) >= MIN_TESTS:
-                break
-            if reason is not None:
-                continue
-            try:
-                extra.append(AcceptedTest("random", text, compute_expected_output(program, text)))
-            except ValueError:
-                continue
-            seen.add(text)
+        known = self.sample_inputs + [test.input_data for test in tests]
+        # A few more than needed, in case the program fails on some.
+        texts = self._shuffled_inputs(validator, known, seen)[: needed + 5]
+        extra = [
+            AcceptedTest("random", text, output)
+            for text, output in zip(texts, compute_expected_outputs(program, texts))
+            if isinstance(output, str)
+        ][:needed]
+        seen.update(test.input_data for test in extra)
         if extra:
             self.report.warnings.append(
                 f"The AI wrote too few different inputs, so {len(extra)} random tests were made by "
@@ -713,17 +832,19 @@ class Pipeline:
         tests: list[AcceptedTest] = []
         failures: list[tuple[str, str]] = []
         while len(tests) < MAX_TESTS and any(by_category.values()):
-            for category in prompts.CATEGORIES:
-                if not by_category[category] or len(tests) >= MAX_TESTS:
-                    continue
-                candidate = by_category[category].popleft()
-                self.on_progress(step=f"Running your code on the inputs ({len(tests)} done)")
-                try:
-                    output = compute_expected_output(program, candidate.input_data)
-                except ValueError as exc:
-                    failures.append((candidate.input_data, str(exc)))
-                    continue
-                tests.append(AcceptedTest(category, candidate.input_data, output))
+            self.on_progress(step=f"Running your code on the inputs ({len(tests)} done)")
+            batch: list[Candidate] = []
+            room = min(MAX_TESTS - len(tests), PARALLEL_RUNS * 4)
+            while len(batch) < room and any(by_category.values()):
+                for category in prompts.CATEGORIES:
+                    if by_category[category] and len(batch) < room:
+                        batch.append(by_category[category].popleft())
+            outputs = compute_expected_outputs(program, [c.input_data for c in batch])
+            for candidate, output in zip(batch, outputs):
+                if isinstance(output, str):
+                    tests.append(AcceptedTest(candidate.category, candidate.input_data, output))
+                else:
+                    failures.append((candidate.input_data, str(output)))
 
         if failures:
             self.report.counts["solution_failed"] = len(failures)
@@ -824,12 +945,27 @@ def run_job(job_id: int) -> None:
                     QuestionTestCase.source == "teacher",
                 )
             ]
+            # Checkers from runs without problems, to skip a model call when nothing changed.
+            known_validators = {
+                report["validator_key"]: script
+                for report, script in db.execute(
+                    select(TestGenerationJob.report, TestGenerationJob.validator_script)
+                    .where(
+                        TestGenerationJob.question_id == job.question_id,
+                        TestGenerationJob.status == "completed",
+                        TestGenerationJob.validator_script.is_not(None),
+                    )
+                    .order_by(TestGenerationJob.id)
+                )
+                if report and report.get("validator_key")
+            }
             pipeline = Pipeline(
                 question,
                 solution,
                 samples,
                 job.seed,
                 on_progress=lambda **values: _update_job(job_id, **values),
+                known_validators=known_validators,
             )
             db.expunge_all()  # no connection is held while the LLM works
 

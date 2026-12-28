@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  attachQuestionsApi,
   createTeacherQuestionApi,
   createTeacherWeekApi,
   deleteTeacherQuestionApi,
@@ -14,8 +15,12 @@ import {
   updateTeacherQuestionApi,
   updateTeacherWeekApi,
 } from '../api/client';
+import { QuestionBankPicker } from './QuestionBankPicker';
+import { QuestionSteps } from './TeacherTestGeneration';
+import { ScoreDetails, ScoreText } from './SubmissionScore';
 import { StudyMaterialsPanel } from './StudyMaterialsPanel';
 import {
+  QuestionBankItem,
   TeacherQuestionDetail,
   TeacherSubmissionItem,
   TeacherWeekDetail,
@@ -146,6 +151,9 @@ export const TeacherWeekDetailPage: React.FC<{
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyQuestionId, setBusyQuestionId] = useState<number | null>(null);
   const [isDeletingWeek, setIsDeletingWeek] = useState(false);
+  const [isPickerOpen, setIsPickerOpen] = useState(false);
+  const [addedIds, setAddedIds] = useState<number[]>([]);
+  const [addingId, setAddingId] = useState<number | null>(null);
 
   const loadWeek = useCallback(async () => {
     setIsLoading(true);
@@ -163,6 +171,22 @@ export const TeacherWeekDetailPage: React.FC<{
   useEffect(() => {
     loadWeek();
   }, [loadWeek]);
+
+  const handleAddExisting = async (item: QuestionBankItem) => {
+    setActionError(null);
+    setAddingId(item.id);
+    try {
+      const added = await attachQuestionsApi(labId, weekId, [item.id]);
+      setAddedIds((prev) => [...prev, item.id]);
+      setWeek((prev) =>
+        prev ? { ...prev, questions: [...prev.questions, ...added] } : prev
+      );
+    } catch (err) {
+      setActionError(extractApiError(err, 'Could not add this question.'));
+    } finally {
+      setAddingId(null);
+    }
+  };
 
   const handleTogglePublish = async (questionId: number, nextPublished: boolean) => {
     setActionError(null);
@@ -195,7 +219,7 @@ export const TeacherWeekDetailPage: React.FC<{
     if (!week || !week.is_owner) return;
     if (
       !window.confirm(
-        `Delete Week ${formatWeekNum(week.week_number)} (${week.title})? This will permanently remove all questions, test cases, study materials, and student submissions in this week.`
+        `Delete Week ${formatWeekNum(week.week_number)} (${week.title})? This will permanently remove its study materials and student submissions. The questions and their test cases stay available to reuse.`
       )
     ) {
       return;
@@ -214,7 +238,7 @@ export const TeacherWeekDetailPage: React.FC<{
   const handleDeleteQuestion = async (questionId: number, title: string) => {
     if (
       !window.confirm(
-        `Remove question "${title}"? This will also delete its test cases and submissions.`
+        `Remove question "${title}"? This will also delete its submissions in this week. The question and its test cases stay available to reuse.`
       )
     ) {
       return;
@@ -231,6 +255,7 @@ export const TeacherWeekDetailPage: React.FC<{
             }
           : prev
       );
+      setAddedIds([]);
     } catch (err) {
       setActionError(extractApiError(err, 'Could not remove question.'));
     } finally {
@@ -331,16 +356,34 @@ export const TeacherWeekDetailPage: React.FC<{
           <div className="subsection">
             <div className="subsection-header-row">
               <h2 className="subsection-title">QUESTIONS</h2>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() =>
-                  onNavigate(`/teacher/labs/${labId}/weeks/${weekId}/questions/new`)
-                }
-              >
-                + Add
-              </button>
+              <div className="question-row-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  aria-expanded={isPickerOpen}
+                  onClick={() => setIsPickerOpen((open) => !open)}
+                >
+                  {isPickerOpen ? 'Close Search' : 'Add Existing'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() =>
+                    onNavigate(`/teacher/labs/${labId}/weeks/${weekId}/questions/new`)
+                  }
+                >
+                  + Create New
+                </button>
+              </div>
             </div>
+
+            {isPickerOpen && (
+              <QuestionBankPicker
+                addedIds={addedIds}
+                busyId={addingId}
+                onAdd={handleAddExisting}
+              />
+            )}
 
             {week.questions.length === 0 ? (
               <div className="status-box empty-state-box">
@@ -366,7 +409,14 @@ export const TeacherWeekDetailPage: React.FC<{
                             {q.is_published ? 'Published' : 'Draft'} &middot;{' '}
                             {q.test_case_count}{' '}
                             {q.test_case_count === 1 ? 'test case' : 'test cases'}
+                            {q.pending_test_count > 0 &&
+                              ` · ${q.pending_test_count} to review`}
                           </span>
+                          {q.is_published && q.hidden_test_count === 0 && (
+                            <span className="muted-text">
+                              Published without approved hidden test cases.
+                            </span>
+                          )}
                         </div>
                       </div>
                       <div className="question-row-actions">
@@ -377,6 +427,18 @@ export const TeacherWeekDetailPage: React.FC<{
                           onClick={() => handleTogglePublish(q.id, !q.is_published)}
                         >
                           {q.is_published ? 'Unpublish' : 'Publish'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={isBusy}
+                          onClick={() =>
+                            onNavigate(
+                              `/teacher/labs/${labId}/weeks/${weekId}/questions/${q.id}/tests`
+                            )
+                          }
+                        >
+                          Test Cases
                         </button>
                         <button
                           type="button"
@@ -444,6 +506,7 @@ export const TeacherWeekFormPage: React.FC<{
   const [weekNumber, setWeekNumber] = useState<number>(1);
   const [title, setTitle] = useState<string>('');
   const [instructions, setInstructions] = useState<string>('');
+  const [selectedQuestions, setSelectedQuestions] = useState<QuestionBankItem[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -515,7 +578,10 @@ export const TeacherWeekFormPage: React.FC<{
         await updateTeacherWeekApi(labId, weekId, payload);
         onNavigate(`/teacher/labs/${labId}/weeks/${weekId}`);
       } else {
-        const created = await createTeacherWeekApi(labId, payload);
+        const created = await createTeacherWeekApi(labId, {
+          ...payload,
+          question_ids: selectedQuestions.map((q) => q.id),
+        });
         onNavigate(`/teacher/labs/${labId}/weeks/${created.id}`);
       }
     } catch (err) {
@@ -606,6 +672,43 @@ export const TeacherWeekFormPage: React.FC<{
             />
           </div>
 
+          {!isEdit && (
+            <div className="subsection">
+              <h2 className="subsection-title">QUESTIONS (OPTIONAL)</h2>
+              {selectedQuestions.length > 0 && (
+                <div className="lab-list">
+                  {selectedQuestions.map((q, index) => (
+                    <div key={q.id} className="question-row">
+                      <div className="question-row-main">
+                        <span className="question-seq">{formatWeekNum(index + 1)}</span>
+                        <span className="lab-list-title">{q.title}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-danger-outline btn-sm"
+                        disabled={isSaving}
+                        onClick={() =>
+                          setSelectedQuestions((prev) => prev.filter((x) => x.id !== q.id))
+                        }
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <QuestionBankPicker
+                addedIds={selectedQuestions.map((q) => q.id)}
+                disabled={isSaving}
+                onAdd={(item) => setSelectedQuestions((prev) => [...prev, item])}
+              />
+              <p className="muted-text">
+                Questions are added as drafts. To create a new question, save the week
+                first.
+              </p>
+            </div>
+          )}
+
           <div className="status-box">
             <p className="status-box-title">Study Materials</p>
             <p className="status-box-text">
@@ -655,10 +758,11 @@ export const TeacherQuestionFormPage: React.FC<{
   const [points, setPoints] = useState(20);
   const [sequenceNumber, setSequenceNumber] = useState(1);
   const [testCases, setTestCases] = useState<TestCaseInput[]>([
-    { input_data: '', expected_output: '', is_sample: true },
+    { input_data: '', expected_output: '', is_sample: true, weight: 1 },
   ]);
 
   const [isLoading, setIsLoading] = useState(true);
+  const [isPublished, setIsPublished] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -688,15 +792,19 @@ export const TeacherQuestionFormPage: React.FC<{
             setConstraintsText(q.constraints_text ?? '');
             setPoints(q.points);
             setSequenceNumber(q.sequence_number);
+            setIsPublished(q.is_published);
+            // Generated test cases are managed on the Test Cases page.
+            const ownCases = q.test_cases.filter((tc) => tc.source === 'teacher');
             setTestCases(
-              q.test_cases.length > 0
-                ? q.test_cases.map((tc) => ({
+              ownCases.length > 0
+                ? ownCases.map((tc) => ({
                     input_data: tc.input_data,
                     expected_output: tc.expected_output,
                     is_sample: tc.is_sample,
                     sequence_number: tc.sequence_number,
+                    weight: tc.weight,
                   }))
-                : [{ input_data: '', expected_output: '', is_sample: true }]
+                : [{ input_data: '', expected_output: '', is_sample: true, weight: 1 }]
             );
           }
         } else if (!cancelled) {
@@ -725,7 +833,7 @@ export const TeacherQuestionFormPage: React.FC<{
   const addTestCase = () => {
     setTestCases((prev) => [
       ...prev,
-      { input_data: '', expected_output: '', is_sample: false },
+      { input_data: '', expected_output: '', is_sample: false, weight: 1 },
     ]);
   };
 
@@ -742,7 +850,7 @@ export const TeacherQuestionFormPage: React.FC<{
     );
   };
 
-  const handleSubmit = async (publish: boolean) => {
+  const handleSubmit = async (publish: boolean, continueToTests = false) => {
     setError(null);
     if (!title.trim() || !problemStatement.trim()) {
       setError('Title and problem statement are required.');
@@ -771,15 +879,21 @@ export const TeacherQuestionFormPage: React.FC<{
           expected_output: tc.expected_output,
           is_sample: tc.is_sample,
           sequence_number: idx + 1,
+          weight: tc.weight,
         })),
       };
 
+      let savedId = questionId;
       if (isEdit && questionId !== null) {
         await updateTeacherQuestionApi(labId, weekId, questionId, payload);
       } else {
-        await createTeacherQuestionApi(labId, weekId, payload);
+        savedId = (await createTeacherQuestionApi(labId, weekId, payload)).id;
       }
-      onNavigate(`/teacher/labs/${labId}/weeks/${weekId}`);
+      onNavigate(
+        continueToTests
+          ? `/teacher/labs/${labId}/weeks/${weekId}/questions/${savedId}/tests`
+          : `/teacher/labs/${labId}/weeks/${weekId}`
+      );
     } catch (err) {
       setError(extractApiError(err, 'Could not save question.'));
     } finally {
@@ -802,6 +916,18 @@ export const TeacherQuestionFormPage: React.FC<{
       <div className="section-header">
         <h1>{isEdit ? 'Edit Question' : 'Create Question'}</h1>
       </div>
+
+      <QuestionSteps
+        current={1}
+        onTests={
+          isEdit
+            ? () =>
+                onNavigate(
+                  `/teacher/labs/${labId}/weeks/${weekId}/questions/${questionId}/tests`
+                )
+            : undefined
+        }
+      />
 
       {error && (
         <div className="alert alert-error" role="alert">
@@ -872,7 +998,9 @@ export const TeacherQuestionFormPage: React.FC<{
           </div>
 
           <div className="field">
-            <label htmlFor="q-constraints">Constraints (optional)</label>
+            <label htmlFor="q-constraints">
+              Constraints (needed to generate test cases)
+            </label>
             <textarea
               id="q-constraints"
               rows={2}
@@ -914,7 +1042,7 @@ export const TeacherQuestionFormPage: React.FC<{
 
           <div className="subsection">
             <div className="subsection-header-row">
-              <h2 className="subsection-title">TEST CASES</h2>
+              <h2 className="subsection-title">SAMPLES AND MANUAL TEST CASES</h2>
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
@@ -987,6 +1115,26 @@ export const TeacherQuestionFormPage: React.FC<{
                       />
                       <span>Hidden test case (kept private from students)</span>
                     </label>
+                    <div className="test-weight">
+                      <label htmlFor={`tc-weight-${index}`}>Weight</label>
+                      <input
+                        id={`tc-weight-${index}`}
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={tc.weight}
+                        onChange={(e) =>
+                          updateTestCase(index, {
+                            weight: Math.min(
+                              100,
+                              Math.max(0, Math.trunc(Number(e.target.value)) || 0)
+                            ),
+                          })
+                        }
+                        disabled={isSaving}
+                      />
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1000,6 +1148,14 @@ export const TeacherQuestionFormPage: React.FC<{
               disabled={isSaving}
             >
               {isSaving ? 'Saving...' : 'Save Draft'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={isSaving}
+              onClick={() => handleSubmit(isPublished, true)}
+            >
+              {isSaving ? 'Saving...' : 'Save & Add Source Code'}
             </button>
             <button
               type="button"
@@ -1138,6 +1294,7 @@ export const TeacherSubmissionsPage: React.FC<{
                   <th>Language</th>
                   <th>Submitted</th>
                   <th>Status</th>
+                  <th>Score</th>
                   <th>Result</th>
                 </tr>
               </thead>
@@ -1149,6 +1306,9 @@ export const TeacherSubmissionsPage: React.FC<{
                     <td>{sub.language}</td>
                     <td>{formatDateTime(sub.submitted_at)}</td>
                     <td>{sub.status}</td>
+                    <td>
+                      <ScoreText submission={sub} />
+                    </td>
                     <td>
                       <button
                         type="button"
@@ -1180,6 +1340,8 @@ export const TeacherSubmissionsPage: React.FC<{
                   {selectedSubmission.language}
                 </span>
               </div>
+
+              <ScoreDetails submission={selectedSubmission} />
 
               <div className="field">
                 <label>Saved Source Code</label>

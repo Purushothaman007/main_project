@@ -27,6 +27,9 @@ import {
   CreateSubmissionRequest,
   ExecutionRequest,
   ExecutionResponse,
+  GenerationState,
+  QuestionBankItem,
+  QuestionSolution,
   QuestionUpsertRequest,
   SaveDraftRequest,
   StudentDraftItem,
@@ -39,6 +42,8 @@ import {
   TeacherSubmissionItem,
   TeacherWeekDetail,
   TeacherWeekSummary,
+  TestSettingsChange,
+  WeekCreateRequest,
   WeekUpsertRequest,
 } from '../types/weeklyLab';
 
@@ -92,6 +97,9 @@ export const extractApiError = (error: unknown, fallback: string): string => {
   }
   return fallback;
 };
+
+export const getApiErrorStatus = (error: unknown): number | undefined =>
+  axios.isAxiosError(error) ? error.response?.status : undefined;
 
 export const loginApi = async (payload: LoginRequest): Promise<LoginResponse> => {
   const response = await api.post<LoginResponse>('/api/auth/login', payload);
@@ -243,7 +251,7 @@ export const getTeacherLabWeeksApi = async (labId: number): Promise<TeacherWeekS
 
 export const createTeacherWeekApi = async (
   labId: number,
-  payload: WeekUpsertRequest
+  payload: WeekCreateRequest
 ): Promise<TeacherWeekSummary> => {
   const response = await api.post<TeacherWeekSummary>(`/api/teacher/labs/${labId}/weeks`, payload);
   return response.data;
@@ -344,6 +352,127 @@ export const getTeacherWeekSubmissionsApi = async (
   const response = await api.get<TeacherSubmissionItem[]>(
     `/api/teacher/labs/${labId}/weeks/${weekId}/submissions`,
     { params }
+  );
+  return response.data;
+};
+
+// Question bank and test case generation APIs (Teacher)
+export const searchQuestionBankApi = async (query: string): Promise<QuestionBankItem[]> => {
+  const response = await api.get<QuestionBankItem[]>('/api/teacher/question-bank', {
+    params: { q: query },
+  });
+  return response.data;
+};
+
+export const attachQuestionsApi = async (
+  labId: number,
+  weekId: number,
+  questionIds: number[]
+): Promise<TeacherQuestionSummary[]> => {
+  const response = await api.post<TeacherQuestionSummary[]>(
+    `/api/teacher/labs/${labId}/weeks/${weekId}/questions/attach`,
+    { question_ids: questionIds }
+  );
+  return response.data;
+};
+
+const questionPath = (labId: number, weekId: number, questionId: number): string =>
+  `/api/teacher/labs/${labId}/weeks/${weekId}/questions/${questionId}`;
+
+export const getGenerationStateApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number
+): Promise<GenerationState> => {
+  const response = await api.get<GenerationState>(
+    `${questionPath(labId, weekId, questionId)}/generation`
+  );
+  return response.data;
+};
+
+export const saveQuestionSolutionApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number,
+  payload: QuestionSolution
+): Promise<GenerationState> => {
+  const response = await api.put<GenerationState>(
+    `${questionPath(labId, weekId, questionId)}/solution`,
+    payload
+  );
+  return response.data;
+};
+
+export const startTestGenerationApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number
+): Promise<GenerationState> => {
+  const response = await api.post<GenerationState>(
+    `${questionPath(labId, weekId, questionId)}/generate-tests`
+  );
+  return response.data;
+};
+
+export const updateGeneratedTestApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number,
+  testId: number,
+  inputData: string,
+  ignoreConstraints: boolean
+): Promise<GenerationState> => {
+  const response = await api.put<GenerationState>(
+    `${questionPath(labId, weekId, questionId)}/generated-tests/${testId}`,
+    { input_data: inputData, ignore_constraints: ignoreConstraints },
+    { timeout: 90000 } // runs the constraint checker and the teacher's code
+  );
+  return response.data;
+};
+
+export const deleteGeneratedTestApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number,
+  testId: number
+): Promise<GenerationState> => {
+  const response = await api.delete<GenerationState>(
+    `${questionPath(labId, weekId, questionId)}/generated-tests/${testId}`
+  );
+  return response.data;
+};
+
+export const approveGeneratedTestsApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number
+): Promise<GenerationState> => {
+  const response = await api.post<GenerationState>(
+    `${questionPath(labId, weekId, questionId)}/generated-tests/approve`
+  );
+  return response.data;
+};
+
+export const changeTestSettingsApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number,
+  changes: TestSettingsChange[]
+): Promise<GenerationState> => {
+  const response = await api.patch<GenerationState>(
+    `${questionPath(labId, weekId, questionId)}/test-cases`,
+    { changes }
+  );
+  return response.data;
+};
+
+export const regradeSubmissionsApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number
+): Promise<GenerationState> => {
+  const response = await api.post<GenerationState>(
+    `${questionPath(labId, weekId, questionId)}/regrade`
   );
   return response.data;
 };

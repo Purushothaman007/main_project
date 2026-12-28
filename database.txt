@@ -171,3 +171,12 @@ CREATE INDEX idx_question_test_cases_question_id
 CREATE INDEX idx_code_submissions_student_question
     ON public.code_submissions(student_id, question_id);
 
+
+-- Question bank, solutions and test case generation:
+-- see backend/migrations/003_question_bank.sql. It adds public.questions,
+-- public.question_solutions and public.test_generation_jobs, and changes
+-- public.lab_questions and public.question_test_cases above.
+
+-- Test case weights and submission scores:
+-- see backend/migrations/004_test_weights_and_scores.sql. It adds columns to
+-- public.question_test_cases and public.code_submissions.

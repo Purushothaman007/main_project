@@ -14,6 +14,7 @@ from app.models.lab_enrollment import LabEnrollment
 from app.models.lab_teacher import LabTeacher
 from app.models.user import User
 from app.models.question import Question, QuestionSolution
+from app.schemas.execute import ExecutionStatus
 from app.services import ollama_client
 from app.services import grading_service
 from app.services import test_generation_prompts as prompts
@@ -117,6 +118,7 @@ def env(monkeypatch):
     monkeypatch.setattr(settings, "AUTH_SECRET_KEY", "test-secret-key-that-is-long-enough")
     monkeypatch.setitem(app.dependency_overrides, get_db, override_get_db)
     monkeypatch.setattr(testgen, "session_factory", factory)
+    monkeypatch.setattr(testgen, "PARALLEL_RUNS", 1)  # the fake replaces sys.stdin
     monkeypatch.setattr(testgen, "SandboxSession", FakeSandbox)
     monkeypatch.setattr(grading_service, "session_factory", factory)
     monkeypatch.setattr(grading_service, "SandboxSession", FakeSandbox)
@@ -294,7 +296,7 @@ def test_flags_teacher_after_two_retries(env, monkeypatch):
     [
         ("'50\\n1'", "wrong count"),  # claims 50 values, has one
         ("f'1\\n{rng.randint(1, 9)}'", "much smaller"),
-        ("'1' * 200000", "longer than"),
+        ("'1' * 200000", "but the limit is"),
     ],
 )
 def test_maximum_tests_must_really_be_maximum(env, monkeypatch, maximum, problem):
@@ -326,7 +328,8 @@ def test_checker_that_misses_a_limit_is_corrected_or_flagged(env, monkeypatch):
     assert "far above every limit" in llm.calls[1][1][-1]["content"]
 
     monkeypatch.setattr(testgen, "chat_json", FakeLLM(validator=lenient))
-    state = env.generate(url, expect_status="needs_attention")
+    lab, week = env.lab_and_week()  # a new question, because the good checker would be reused
+    state = env.generate(env.ready_question(lab, week), expect_status="needs_attention")
     assert any("seems to miss a limit" in w for w in state["job"]["report"]["warnings"])
 
 
@@ -382,6 +385,7 @@ def _bracket_run(monkeypatch, generator):
     llm = FakeLLM(validator=BRACKET_CHECKER, generator=generator, edge=edge, contrast=edge)
     monkeypatch.setattr(testgen, "chat_json", llm)
     monkeypatch.setattr(testgen, "SandboxSession", FakeSandbox)
+    monkeypatch.setattr(testgen, "PARALLEL_RUNS", 1)  # the fake replaces sys.stdin
     question = Question(title="Brackets", problem_statement="?", constraints_text="1 <= |s| <= 100")
     solution = QuestionSolution(language="python", source_code=BRACKETS)
     pipeline = testgen.Pipeline(question, solution, [("[()()]", "true")], 42, lambda **_: None)
@@ -408,6 +412,20 @@ def test_several_inputs_returned_at_once_are_split(monkeypatch):
     assert not pipeline.needs_attention, pipeline.report.warnings
 
 
+def test_values_on_separate_lines_are_joined(env, monkeypatch):
+    lines = (
+        "def generate(rng, category):\n"
+        "    n = {'minimum': 1, 'maximum': 50}.get(category) or rng.randint(2, 20)\n"
+        "    return [str(n)] + [str(rng.randint(-100, 100)) for _ in range(n)]"
+    )
+    llm = FakeLLM(generator=lines)
+    monkeypatch.setattr(testgen, "chat_json", llm)
+    lab, week = env.lab_and_week()
+    tests = env.generate(env.ready_question(lab, week))["test_cases"]
+    assert llm.count("generate(rng") == 1
+    assert all(len(t["input_data"].splitlines()) == 2 for t in tests)
+
+
 def test_pieces_are_not_kept_when_one_is_invalid(monkeypatch):
     batch = FIXED_BRACKETS + "    return ['()', 'abc']"
     tests, pipeline, _ = _bracket_run(monkeypatch, batch)
@@ -415,14 +433,84 @@ def test_pieces_are_not_kept_when_one_is_invalid(monkeypatch):
     assert pipeline.needs_attention
 
 
-def test_fixed_random_inputs_are_sent_back_and_topped_up(monkeypatch):
+def test_fixed_random_text_is_replaced_without_asking_again(monkeypatch):
     tests, pipeline, llm = _bracket_run(monkeypatch, FIXED_BRACKETS + "    return ['()[]()']")
-    retry = [messages for key, messages in llm.calls if key == "generate(rng"][1]
-    assert "Do not return fixed text" in retry[-1]["content"]
+    assert llm.count("generate(rng") == 1 and llm.count("prints something ELSE") == 0
+    # The checker prompt already shows a valid input whose answer is "false".
+    assert "must also accept" in llm.calls[0][1][1]["content"]
     assert len(tests) >= testgen.MIN_TESTS
     assert len({t.input_data for t in tests}) == len(tests)
     assert {t.expected_output.strip() for t in tests} == {"true", "false"}
     assert any("shuffling" in w for w in pipeline.report.warnings)
+
+
+def test_fixed_random_numbers_are_sent_back(env, monkeypatch):
+    fixed = GENERATOR.replace("    n = {", "    if category == 'random':\n        return '1\\n5'\n    n = {")
+    llm = FakeLLM(generator=[fixed, GENERATOR])
+    monkeypatch.setattr(testgen, "chat_json", llm)
+    lab, week = env.lab_and_week()
+    state = env.generate(env.ready_question(lab, week))
+    retry = [messages for key, messages in llm.calls if key == "generate(rng"][1]
+    assert "Do not return fixed text" in retry[-1]["content"]
+    assert state["job"]["generator_script"] == GENERATOR
+
+
+def test_checker_is_reused_until_the_question_changes(env, monkeypatch):
+    llm = FakeLLM()
+    monkeypatch.setattr(testgen, "chat_json", llm)
+    lab, week = env.lab_and_week()
+    url = env.ready_question(lab, week)
+    env.generate(url)
+    state = env.generate(url)
+    assert llm.count("validate(text)") == 1 and llm.count("generate(rng") == 2
+    assert state["job"]["validator_script"] == VALIDATOR
+
+    changed = QUESTION["constraints_text"] + "\nAll values are integers."
+    env.call("PUT", url, json={**QUESTION, "constraints_text": changed})
+    env.generate(url)
+    assert llm.count("validate(text)") == 2
+
+
+def test_program_pool_runs_in_parallel_and_survives_a_failed_container(monkeypatch):
+    import threading
+    import time
+
+    busy, peak, started, closed = [], [], [], []
+    lock = threading.Lock()
+
+    class Session:
+        def __init__(self, *_args):
+            pass
+
+        def __enter__(self):
+            with lock:
+                started.append(self)
+                if len(started) == 3:
+                    raise RuntimeError("Docker is full")
+            return self
+
+        def __exit__(self, *_exc):
+            closed.append(self)
+
+        def run(self, stdin):
+            with lock:
+                busy.append(self)
+                peak.append(len(busy))
+            time.sleep(0.05)
+            with lock:
+                busy.remove(self)
+            text = "" if stdin == "bad" else stdin.upper()
+            return testgen.RunResult(ExecutionStatus.COMPLETED, text, "")
+
+    monkeypatch.setattr(testgen, "SandboxSession", Session)
+    inputs = [f"a{i}" for i in range(8)] + ["bad"]
+    with testgen.ProgramPool("python", "", 3) as pool:
+        while len(started) < 3:
+            time.sleep(0.01)
+        outputs = testgen.compute_expected_outputs(pool, inputs)
+    assert [o.strip() for o in outputs[:8]] == [f"A{i}" for i in range(8)]  # order is kept
+    assert isinstance(outputs[8], ValueError)
+    assert max(peak) == 2 and len(closed) == 2
 
 
 def test_known_inputs_are_reordered_when_the_model_finds_no_other_answer(monkeypatch):

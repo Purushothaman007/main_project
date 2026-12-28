@@ -30,6 +30,7 @@ import {
   SupportedLanguage,
 } from '../types/weeklyLab';
 import { AIHintChatbot, HintRequestPayload } from './AIHintChatbot';
+import { isBeingGraded } from './SubmissionScore';
 import { QuestionDescriptionPanel } from './QuestionDescriptionPanel';
 import { StudyMaterialsPanel } from './StudyMaterialsPanel';
 
@@ -863,6 +864,38 @@ export const StudentQuestionEditorPage: React.FC<{
     onNavigate(path);
   };
 
+  // Refresh submissions while any of them is being scored.
+  const isGrading = question?.submissions.some(isBeingGraded) ?? false;
+  useEffect(() => {
+    if (!isGrading) return;
+    let cancelled = false;
+    let timer = 0;
+    const poll = async () => {
+      try {
+        const data = await getStudentQuestionDetailApi(labId, weekId, questionId);
+        if (cancelled) return;
+        const updated = new Map(data.submissions.map((s) => [s.id, s]));
+        // Only the scores are merged, so the editor and drafts are left alone.
+        setQuestion((prev) =>
+          prev && prev.id === data.id
+            ? {
+                ...prev,
+                submissions: prev.submissions.map((s) => updated.get(s.id) ?? s),
+              }
+            : prev
+        );
+      } catch {
+        // Keep trying; the submission itself is already saved.
+      }
+      if (!cancelled) timer = window.setTimeout(poll, 3000);
+    };
+    timer = window.setTimeout(poll, 3000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isGrading, labId, weekId, questionId]);
+
   const handleRetryDraftSave = () => {
     const activeLang = languageRef.current;
     if (!dirtyByLangRef.current[activeLang]) return;
@@ -954,7 +987,11 @@ export const StudentQuestionEditorPage: React.FC<{
       setLastSavedAt(saved.submitted_at);
       setDraftError(null);
       setDraftStatus(hasNewerEdit ? 'unsaved' : 'saved');
-      setSaveMessage('Submission saved successfully.');
+      setSaveMessage(
+        saved.grading_status
+          ? 'Submission saved. Your score will appear in the Submissions tab.'
+          : 'Submission saved successfully.'
+      );
     } catch (err) {
       setSaveError(extractApiError(err, 'Could not save submission.'));
     } finally {

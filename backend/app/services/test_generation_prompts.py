@@ -70,14 +70,15 @@ def validate(text):
 
 `text` is the complete input, without a line break at the end. Raise ValueError with a short reason if the text breaks the
 input format or ANY constraint. Return True if it is valid.
-- Go through the constraints one by one. For each one, write a comment with the constraint and
-  then the code that checks it. Do not skip any, including the range of each value.
+- Go through the constraints one by one and check each. Do not skip any, including the range of
+  each value.
 - Also check that the number of values matches.
 - Check only the format, sizes, ranges and allowed characters. Do not invent rules.
 - Do not solve the problem. An input whose answer is "no", "false" or "impossible" is still a
   valid input and must be accepted.
 - Use text.split() or text.splitlines() and ignore trailing whitespace.
 - Use only the standard library. Do not read stdin, print, or call the function.
+- Keep the script short. Do not write comments.
 """.strip()
 
 GENERATOR_TASK = """
@@ -110,13 +111,13 @@ the format of the samples. {example}
 
 EDGE_TASK = """
 # Task
-Write about 10 different edge-case inputs for this problem. For each one give its category and
+Write 8 different edge-case inputs for this problem. For each one give its category and
 the complete input text in exactly the format of the samples, with real line breaks.
 - "minimum": the smallest allowed size, or the smallest allowed values
 - "special": anything else tricky, for example the largest allowed values, all equal, sorted,
   reversed, ties, zeros
 - Every input must satisfy all constraints.
-- Keep each input under 300 characters. Large inputs are created separately.
+- Keep each input under 100 characters. Large inputs are created separately.
 - If the program can print different kinds of answers (such as YES and NO), include several
   inputs for each kind.
 - Do not write expected outputs.
@@ -130,13 +131,29 @@ A correct program prints exactly this for almost all inputs written so far:
 Some of those inputs:
 {inputs}
 
-Write about 10 different valid inputs for which a correct program prints something ELSE. Read the
+Write 6 different valid inputs for which a correct program prints something ELSE. Read the
 reference solution to see when that happens. Give the complete input text in exactly the format of
 the samples, with real line breaks, and use the category "special".
 - Every input must satisfy all constraints.
-- Keep each input under 300 characters.
+- Keep each input under 100 characters.
 - Do not write expected outputs.
 """.strip()
+
+
+def validator_task(samples: list[str]) -> str:
+    """Show how a real sample splits into lines, or the model miscounts its values."""
+    if not samples or len(samples[0]) > 300:
+        return VALIDATOR_TASK
+    lines = json.dumps(samples[0].splitlines())
+    return f"{VALIDATOR_TASK}\n\nFor sample input 1, text.splitlines() is {lines}"
+
+
+def also_valid(inputs: list[str]) -> str:
+    """Inputs with the opposite answer. Seeing them stops the checker from solving the problem."""
+    if not inputs:
+        return ""
+    shown = "\n".join(f"<<<\n{text.rstrip()}\n>>>" for text in inputs)
+    return f"\n\nvalidate() must also accept these valid inputs:\n{shown}"
 
 
 def generator_example(samples: list[str]) -> str:
@@ -200,7 +217,11 @@ for index, category in enumerate(job["plan"]):
             raise TypeError(f"generate() must return a list of strings, got {type(text).__name__}")
         # Oversized inputs are reported, not returned.
         if len(text) > job["max_chars"]:
-            raise ValueError(f"the input is longer than {job['max_chars']} characters")
+            share = int(90 * job["max_chars"] / len(text))
+            raise ValueError(
+                f"the input has {len(text)} characters but the limit is {job['max_chars']}. "
+                f"Use only {share}% as many values for this category"
+            )
         results.append({"text": text})
     except Exception as exc:
         results.append({"error": describe(exc)})

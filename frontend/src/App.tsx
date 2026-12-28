@@ -20,6 +20,7 @@ const TEACHER_WEEK_DETAIL_RE = /^\/teacher\/labs\/\d+\/weeks\/\d+$/;
 const TEACHER_WEEK_EDIT_RE = /^\/teacher\/labs\/\d+\/weeks\/\d+\/edit$/;
 const TEACHER_QUESTION_NEW_RE = /^\/teacher\/labs\/\d+\/weeks\/\d+\/questions\/new$/;
 const TEACHER_QUESTION_EDIT_RE = /^\/teacher\/labs\/\d+\/weeks\/\d+\/questions\/\d+\/edit$/;
+const TEACHER_QUESTION_TESTS_RE = /^\/teacher\/labs\/\d+\/weeks\/\d+\/questions\/\d+\/tests$/;
 const TEACHER_WEEK_SUBMISSIONS_RE = /^\/teacher\/labs\/\d+\/weeks\/\d+\/submissions$/;
 
 const isAllowedTeacherRoute = (path: string): boolean => {
@@ -32,6 +33,7 @@ const isAllowedTeacherRoute = (path: string): boolean => {
     TEACHER_WEEK_EDIT_RE.test(path) ||
     TEACHER_QUESTION_NEW_RE.test(path) ||
     TEACHER_QUESTION_EDIT_RE.test(path) ||
+    TEACHER_QUESTION_TESTS_RE.test(path) ||
     TEACHER_WEEK_SUBMISSIONS_RE.test(path)
   );
 };

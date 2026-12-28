@@ -20,6 +20,7 @@ import {
   TeacherWeekDetailPage,
   TeacherWeekFormPage,
 } from '../components/TeacherWeeklyViews';
+import { TeacherTestGenerationPage } from '../components/TeacherTestGeneration';
 import { User } from '../types/auth';
 import { AvailableTeacher, Lab, LabStudent, LabTeacher } from '../types/lab';
 
@@ -63,6 +64,9 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
   const questionEditMatch = currentPath.match(
     /^\/teacher\/labs\/(\d+)\/weeks\/(\d+)\/questions\/(\d+)\/edit$/
   );
+  const questionTestsMatch = currentPath.match(
+    /^\/teacher\/labs\/(\d+)\/weeks\/(\d+)\/questions\/(\d+)\/tests$/
+  );
   const weekDetailMatch = currentPath.match(/^\/teacher\/labs\/(\d+)\/weeks\/(\d+)$/);
   const detailMatch = currentPath.match(/^\/teacher\/labs\/(\d+)$/);
   const selectedLabId = detailMatch ? Number(detailMatch[1]) : null;
@@ -74,6 +78,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
     !weekSubmissionsMatch &&
     !questionNewMatch &&
     !questionEditMatch &&
+    !questionTestsMatch &&
     !weekDetailMatch;
 
   // My Labs state
@@ -393,6 +398,13 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
           labId={Number(questionEditMatch[1])}
           weekId={Number(questionEditMatch[2])}
           questionId={Number(questionEditMatch[3])}
+          onNavigate={onNavigate}
+        />
+      ) : questionTestsMatch ? (
+        <TeacherTestGenerationPage
+          labId={Number(questionTestsMatch[1])}
+          weekId={Number(questionTestsMatch[2])}
+          questionId={Number(questionTestsMatch[3])}
           onNavigate={onNavigate}
         />
       ) : weekDetailMatch ? (

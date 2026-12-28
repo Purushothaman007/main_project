@@ -8,6 +8,11 @@ from pydantic import BaseModel, ValidationError
 
 from app.core.config import settings
 
+# Loading the model takes about 10 seconds, so keep it in memory between jobs.
+KEEP_ALIVE = "30m"
+# A useful reply has under 600 tokens. A runaway one would take minutes on a laptop.
+MAX_REPLY_TOKENS = 1200
+
 ModelT = TypeVar("ModelT", bound=BaseModel)
 
 
@@ -47,12 +52,13 @@ def chat_json(
                 "model": model,
                 "messages": messages,
                 "stream": True,
+                "keep_alive": KEEP_ALIVE,
                 "format": response_model.model_json_schema(),
                 "options": {
                     "temperature": temperature,
                     "seed": seed,
                     "num_ctx": 8192,
-                    "num_predict": 2048,
+                    "num_predict": MAX_REPLY_TOKENS,
                 },
             },
             timeout=timeout_sec,
