@@ -166,7 +166,7 @@ def week_totals(
 ) -> WeekTotals:
     """Marks per week for the questions that match the condition `questions`.
 
-    A CAT counts with the final marks its teacher decided.
+    A CAT counts with its final marks.
     """
     points: dict[int, dict[int, int]] = {week.id: {} for week in weeks}
     if not weeks:
@@ -188,21 +188,27 @@ def week_totals(
             sums[student, week_of[question]] += mark.final_score
     totals = {key: round(total, 2) for key, total in sums.items() if key[1] not in cats}
 
-    decisions = cat_service.decided_marks(db, cats) if cats else {}
-    switches = cat_service.switch_counts(db, cats) if decisions else {}
-    for (week_id, student), decision in decisions.items():
+    if not cats:
+        return WeekTotals(points, marks, totals)
+
+    rules = cat_service.final_mark_rules(db, cats)
+    attempts = cat_service.attempt_states(db, cats, student_id)
+    edited = {(week_id, student) for week_id, rule in rules.items() for student in rule.marks}
+    scored = {(week_id, student) for student, week_id in sums if week_id in cats}
+    for week_id, student in edited | scored | attempts.keys():
         if student_id is not None and student != student_id:
             continue
-        percent = cat_service.reduction_percent(
-            cats[week_id], switches.get((week_id, student), 0)
-        )
+        attempt = attempts.get((week_id, student))
         score = sums.get((student, week_id))
-        totals[student, week_id] = cat_service.final_mark(
-            decision,
+        mark = rules[week_id].final_mark(
+            student,
+            attempt,
             None if score is None else round(score, 2),
-            percent,
+            cat_service.reduction_percent(cats[week_id], attempt.switch_count if attempt else 0),
             sum(points[week_id].values()),
         )
+        if mark is not None:
+            totals[student, week_id] = mark
     return WeekTotals(points, marks, totals)
 
 

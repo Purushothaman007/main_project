@@ -1,6 +1,8 @@
 """Question bank rules: versioning, reuse, visibility and test case bookkeeping."""
+from dataclasses import dataclass
+
 from fastapi import HTTPException, status
-from sqlalchemy import delete, exists, func, or_, select, update
+from sqlalchemy import and_, delete, exists, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.models.code_submission import CodeSubmission
@@ -11,7 +13,7 @@ from app.models.lab_week import LabWeek
 from app.models.question import Question, QuestionChecker, QuestionSolution
 from app.models.question_test_case import QuestionTestCase
 from app.models.test_generation_job import ACTIVE_JOB_STATUSES, TestGenerationJob
-from app.schemas.weekly_lab import QuestionUpsertRequest, TestCaseInput
+from app.schemas.weekly_lab import QuestionContentRequest, TestCaseInput
 
 CONTENT_FIELDS = (
     "title",
@@ -25,7 +27,26 @@ TEST_RELEVANT_FIELDS = ("input_format", "output_format", "constraints_text")
 DEFAULT_POINTS = 20
 
 
-def get_question(db: Session, slot: LabQuestion) -> Question:
+@dataclass
+class BankEntry:
+    """A question opened in the question bank, together with the weeks its changes reach."""
+
+    family_id: int
+    question_id: int
+    slot_ids: list[int]
+    # In at least one of these weeks.
+    is_published: bool
+
+
+# Where a question is changed: in one week, or in the bank for several weeks at once.
+Place = LabQuestion | BankEntry
+
+
+def get_slot_ids(place: Place) -> list[int]:
+    return place.slot_ids if isinstance(place, BankEntry) else [place.id]
+
+
+def get_question(db: Session, slot: Place) -> Question:
     return db.get_one(Question, slot.question_id)
 
 
@@ -72,31 +93,39 @@ def ensure_no_active_job(db: Session, question_id: int) -> None:
 
 # --- Versioning ---
 
-def is_used_elsewhere(db: Session, slot: LabQuestion) -> bool:
+def is_shared(db: Session, slot: Place, teacher_id: int) -> bool:
+    """Another teacher wrote this version, or another week uses it."""
+    if get_question(db, slot).author_id not in (teacher_id, None):
+        return True
     return (
         db.execute(
             select(LabQuestion.id)
-            .where(LabQuestion.question_id == slot.question_id, LabQuestion.id != slot.id)
+            .where(
+                LabQuestion.question_id == slot.question_id,
+                LabQuestion.id.not_in(get_slot_ids(slot)),
+            )
             .limit(1)
         ).first()
         is not None
     )
 
 
-def is_in_use(db: Session, slot: LabQuestion) -> bool:
-    """Published, already answered by a student, or placed in another week."""
-    if slot.is_published or is_used_elsewhere(db, slot):
+def is_in_use(db: Session, slot: Place, teacher_id: int) -> bool:
+    """Published, already answered by a student, or shared."""
+    if slot.is_published or is_shared(db, slot, teacher_id):
         return True
     return (
         db.execute(
-            select(CodeSubmission.id).where(CodeSubmission.question_id == slot.id).limit(1)
+            select(CodeSubmission.id)
+            .where(CodeSubmission.question_id.in_(get_slot_ids(slot)))
+            .limit(1)
         ).first()
         is not None
     )
 
 
-def fork_version(db: Session, slot: LabQuestion, teacher_id: int) -> Question:
-    """Copy the slot's question, solution and tests into a new version used by this slot only."""
+def fork_version(db: Session, slot: Place, teacher_id: int) -> Question:
+    """Copy the question, solution and tests into a new version used by this place only."""
     current = get_question(db, slot)
     family_id = current.family_id
     # Lock the family so two simultaneous edits cannot pick the same version number.
@@ -113,6 +142,20 @@ def fork_version(db: Session, slot: LabQuestion, teacher_id: int) -> Question:
         author_id=teacher_id,
         **{field: getattr(current, field) for field in CONTENT_FIELDS},
     )
+    _add_copy(db, current, new)
+    if isinstance(slot, BankEntry):
+        db.execute(
+            update(LabQuestion)
+            .where(LabQuestion.id.in_(slot.slot_ids))
+            .values(question_id=new.id)
+        )
+    slot.question_id = new.id
+    db.flush()
+    return new
+
+
+def _add_copy(db: Session, current: Question, new: Question) -> None:
+    """Save a new question with the solution, checker and tests of an existing one."""
     db.add(new)
     db.flush()
 
@@ -144,20 +187,17 @@ def fork_version(db: Session, slot: LabQuestion, teacher_id: int) -> Question:
                 award_to_all=tc.award_to_all,
             )
         )
-    slot.question_id = new.id
-    db.flush()
-    return new
 
 
-def fork_if_shared(db: Session, slot: LabQuestion, teacher_id: int) -> Question:
-    """Changing tests must not change them for other weeks that use the question."""
-    if is_used_elsewhere(db, slot):
+def fork_if_shared(db: Session, slot: Place, teacher_id: int) -> Question:
+    """Changing tests must not change them for other weeks or for the teacher who wrote them."""
+    if is_shared(db, slot, teacher_id):
         return fork_version(db, slot, teacher_id)
     return get_question(db, slot)
 
 
 def change_test_settings(
-    db: Session, slot: LabQuestion, changes: dict[int, dict], teacher_id: int
+    db: Session, slot: Place, changes: dict[int, dict], teacher_id: int
 ) -> Question:
     """Set is_sample, weight or award_to_all on test cases, given as {test id: {field: value}}."""
     keys = {
@@ -179,7 +219,7 @@ def change_test_settings(
 
 
 def save_checker(
-    db: Session, slot: LabQuestion, source_code: str | None, teacher_id: int
+    db: Session, slot: Place, source_code: str | None, teacher_id: int
 ) -> None:
     """Set or remove the checker. Like weights, this is marking and not question content."""
     ensure_no_active_job(db, slot.question_id)
@@ -235,7 +275,7 @@ def replace_teacher_test_cases(
 
 def create_question(
     db: Session,
-    payload: QuestionUpsertRequest,
+    payload: QuestionContentRequest,
     items: list[tuple[int, TestCaseInput]],
     teacher_id: int,
 ) -> Question:
@@ -251,8 +291,8 @@ def create_question(
 
 def update_question_content(
     db: Session,
-    slot: LabQuestion,
-    payload: QuestionUpsertRequest,
+    slot: Place,
+    payload: QuestionContentRequest,
     items: list[tuple[int, TestCaseInput]],
     teacher_id: int,
 ) -> Question:
@@ -277,7 +317,7 @@ def update_question_content(
         return question
 
     ensure_no_active_job(db, question.id)
-    if is_in_use(db, slot):
+    if is_in_use(db, slot, teacher_id):
         question = fork_version(db, slot, teacher_id)
 
     for field in changed:
@@ -293,7 +333,7 @@ def update_question_content(
 
 
 def save_solution(
-    db: Session, slot: LabQuestion, language: str, source_code: str, teacher_id: int
+    db: Session, slot: Place, language: str, source_code: str, teacher_id: int
 ) -> tuple[Question, QuestionSolution]:
     question = get_question(db, slot)
     solution = get_solution(db, question.id)
@@ -306,10 +346,8 @@ def save_solution(
 
     ensure_no_active_job(db, question.id)
     # Adding the first solution completes a question. Replacing one changes it.
-    needs_fork = (
-        is_in_use(db, slot) if solution is not None else is_used_elsewhere(db, slot)
-    )
-    if needs_fork:
+    needs_fork = is_in_use if solution is not None else is_shared
+    if needs_fork(db, slot, teacher_id):
         question = fork_version(db, slot, teacher_id)
         solution = get_solution(db, question.id)
 
@@ -328,26 +366,120 @@ def save_solution(
 
 # --- Reuse ---
 
+def accessible_lab_filter(teacher_id: int):
+    """Labs the teacher owns or was added to."""
+    return or_(
+        Lab.teacher_id == teacher_id,
+        exists(
+            select(LabTeacher.id).where(
+                LabTeacher.lab_id == Lab.id,
+                LabTeacher.teacher_id == teacher_id,
+            )
+        ),
+    )
+
+
 def visible_questions_filter(teacher_id: int):
     """A teacher sees questions they wrote and questions in labs they can open."""
     in_accessible_lab = exists(
         select(LabQuestion.id)
         .join(LabWeek, LabWeek.id == LabQuestion.week_id)
         .join(Lab, Lab.id == LabWeek.lab_id)
-        .where(
-            LabQuestion.question_id == Question.id,
-            or_(
-                Lab.teacher_id == teacher_id,
-                exists(
-                    select(LabTeacher.id).where(
-                        LabTeacher.lab_id == Lab.id,
-                        LabTeacher.teacher_id == teacher_id,
-                    )
-                ),
-            ),
-        )
+        .where(LabQuestion.question_id == Question.id, accessible_lab_filter(teacher_id))
     )
     return or_(Question.author_id == teacher_id, in_accessible_lab)
+
+
+FAMILY_ID = func.coalesce(Question.root_question_id, Question.id)
+
+
+def select_latest(teacher_id: int, *columns):
+    """Select from the newest version of each question that the teacher can see."""
+    latest = (
+        select(FAMILY_ID.label("family_id"), func.max(Question.version).label("version"))
+        .where(visible_questions_filter(teacher_id))
+        .group_by(FAMILY_ID)
+        .subquery()
+    )
+    return select(Question, *columns).join(
+        latest, and_(latest.c.family_id == FAMILY_ID, latest.c.version == Question.version)
+    )
+
+
+# --- A teacher's own questions ---
+
+def made_by_filter(teacher_id: int):
+    """All versions of the questions whose first version the teacher wrote."""
+    return FAMILY_ID.in_(
+        select(Question.id).where(
+            Question.author_id == teacher_id, Question.root_question_id.is_(None)
+        )
+    )
+
+
+def get_bank_entry(db: Session, family_id: int, teacher_id: int) -> BankEntry:
+    """The newest version of a teacher's own question, and the weeks they can open that use it."""
+    question = db.execute(
+        select_latest(teacher_id).where(FAMILY_ID == family_id, made_by_filter(teacher_id))
+    ).scalar_one_or_none()
+    if question is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Question not found."
+        )
+    slots = db.execute(
+        select(LabQuestion.id, LabQuestion.is_published)
+        .join(LabWeek, LabWeek.id == LabQuestion.week_id)
+        .join(Lab, Lab.id == LabWeek.lab_id)
+        .where(LabQuestion.question_id == question.id, accessible_lab_filter(teacher_id))
+    ).all()
+    return BankEntry(
+        family_id=family_id,
+        question_id=question.id,
+        slot_ids=[slot.id for slot in slots],
+        is_published=any(slot.is_published for slot in slots),
+    )
+
+
+def duplicate_question(db: Session, entry: BankEntry, teacher_id: int) -> Question:
+    """A separate question with the same content. Changing one does not change the other."""
+    current = get_question(db, entry)
+    suffix = " (copy)"
+    new = Question(
+        author_id=teacher_id,
+        **{field: getattr(current, field) for field in CONTENT_FIELDS},
+    )
+    new.title = current.title[: 200 - len(suffix)] + suffix
+    _add_copy(db, current, new)
+    db.flush()
+    return new
+
+
+def delete_question(db: Session, entry: BankEntry, teacher_id: int) -> None:
+    """Delete every version of a question that no week uses."""
+
+    def reject(detail: str) -> HTTPException:
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+
+    in_family = FAMILY_ID == entry.family_id
+    # Lock the family so it cannot get a new version while it is deleted.
+    versions = db.execute(select(Question).where(in_family).with_for_update()).scalars().all()
+    is_accessible = db.execute(
+        select(accessible_lab_filter(teacher_id))
+        .select_from(LabQuestion)
+        .join(Question, Question.id == LabQuestion.question_id)
+        .join(LabWeek, LabWeek.id == LabQuestion.week_id)
+        .join(Lab, Lab.id == LabWeek.lab_id)
+        .where(in_family)
+    ).scalars().all()
+    if any(is_accessible):
+        raise reject("This question is used in a week. Remove it from there first.")
+    if is_accessible or any(q.author_id not in (teacher_id, None) for q in versions):
+        raise reject("Another teacher uses this question, so it cannot be deleted.")
+    for version in versions:
+        ensure_no_active_job(db, version.id)
+    # The later versions, solutions and test cases are deleted with the first version.
+    db.execute(delete(Question).where(Question.id == entry.family_id))
+    db.flush()
 
 
 def attach_questions(

@@ -10,6 +10,7 @@ import {
   getWeekStatisticsApi,
   regradeSubmissionsApi,
   setStudentScoreApi,
+  weekQuestionPath,
 } from '../api/client';
 import { QuestionScore, ScoreQuestion, StudentScores } from '../types/scores';
 import { GenerationState, QuestionTest, TeacherWeekDetail } from '../types/weeklyLab';
@@ -312,7 +313,7 @@ const WrongTestDialog: React.FC<MarksDialogProps> = ({
   const load = useCallback(
     async (): Promise<{ questionId: number; state: GenerationState }> => ({
       questionId,
-      state: await getGenerationStateApi(labId, weekId, questionId),
+      state: await getGenerationStateApi(weekQuestionPath(labId, weekId, questionId)),
     }),
     [labId, weekId, questionId]
   );
@@ -321,15 +322,17 @@ const WrongTestDialog: React.FC<MarksDialogProps> = ({
   const state = data?.questionId === questionId ? data.state : null;
   const tests = state?.test_cases.filter((t) => t.status === 'approved') ?? [];
   const totalWeight = tests.reduce((sum, t) => sum + t.weight, 0);
+  const points = state?.points ?? 0;
 
   const handleAward = async (test: QuestionTest) => {
     setSaveError(null);
     setBusyId(test.id);
     try {
-      await changeTestSettingsApi(labId, weekId, questionId, [
+      const path = weekQuestionPath(labId, weekId, questionId);
+      await changeTestSettingsApi(path, [
         { id: test.id, award_to_all: !test.award_to_all },
       ]);
-      await regradeSubmissionsApi(labId, weekId, questionId);
+      await regradeSubmissionsApi(path);
       onDone(
         test.award_to_all
           ? 'The test case counts normally again. Submissions are being scored again.'
@@ -386,7 +389,7 @@ const WrongTestDialog: React.FC<MarksDialogProps> = ({
                     </td>
                     <td>
                       {totalWeight > 0
-                        ? formatMarks((state.points * test.weight) / totalWeight)
+                        ? formatMarks((points * test.weight) / totalWeight)
                         : 0}
                     </td>
                     <td>

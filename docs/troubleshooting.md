@@ -61,6 +61,8 @@ curl http://localhost:8000/health/execution
 
 ### Issue 4: Orphaned Containers or Temp Folders
 * **Symptom:** Disk space growing or container listing shows dead containers.
+* **Cause:** The backend was stopped abruptly (closed terminal, killed process, Docker or PC restart), so its shutdown code did not run.
 * **Fix:**
-  - Remove stopped execution containers: `docker container prune -f`
+  - Start the backend again. At startup it removes the containers of backends that no longer run, which it recognises by their `college-code.owner.*` labels. Containers of a backend that is still running stay.
+  - Containers from before these labels existed have to be removed by hand. `docker container prune` does that, but it removes every stopped container on the computer, not only those of this project.
   - Run the automated test suite cleanup check: `pytest backend/tests/test_security_hardening.py`

@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from app.schemas.admin import AdminSubmissionItem, EvaluationSummary
+from app.schemas.admin import AdminSubmissionItem
 
 
 class StudentProgressItem(BaseModel):
@@ -75,7 +75,6 @@ class TestsToReview(BaseModel):
 class TeacherDashboardResponse(BaseModel):
     # Each student once, however many labs they share with this teacher.
     student_count: int
-    evaluation: EvaluationSummary
     recent_submissions: list[AdminSubmissionItem]
     recent_joins: list[RecentJoin]
     tests_to_review: list[TestsToReview]

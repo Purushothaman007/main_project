@@ -1,11 +1,12 @@
 """Rules of a CAT: time, leaving the exam screen, submitting and mark reductions."""
 from collections import defaultdict
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import Session
 
 from app.models.cat import CatAttempt, CatMark, CatSettings, CatSwitch
@@ -66,33 +67,78 @@ def reduced_score(score: float, percent: float, max_total: int) -> float:
     return max(0.0, round(score - max_total * percent / 100, 2))
 
 
-def final_mark(
-    mark: CatMark | None, score: float | None, percent: float, max_total: int
-) -> float | None:
-    """None until the teacher has decided."""
-    if mark is None:
-        return None
-    if mark.choice == "custom":
-        return float(mark.custom_mark or 0)
-    if mark.choice == "reduced":
-        return reduced_score(score or 0, percent, max_total)
-    return score or 0
+@dataclass(frozen=True)
+class AttemptState:
+    is_finished: bool
+    switch_count: int  # without the ignored ones
 
 
-def switch_counts(db: Session, week_ids: Iterable[int]) -> dict[tuple[int, int], int]:
-    """Counted switches by (week id, student id)."""
-    rows = db.execute(
-        select(CatAttempt.week_id, CatAttempt.student_id, func.count(CatSwitch.id))
-        .join(CatSwitch, CatSwitch.attempt_id == CatAttempt.id)
-        .where(CatAttempt.week_id.in_(week_ids), CatSwitch.ignored.is_(False))
-        .group_by(CatAttempt.week_id, CatAttempt.student_id)
+@dataclass
+class FinalMarkRule:
+    """How the final marks of one CAT are decided."""
+
+    marks: dict[int, CatMark] = field(default_factory=dict)  # by student id
+
+    @property
+    def choice(self) -> str:
+        """The choice for all students. set_choice() gives every row the same one."""
+        choices = {mark.choice for mark in self.marks.values()} - {"custom"}
+        return "score" if choices == {"score"} else "reduced"
+
+    def is_edited(self, student_id: int) -> bool:
+        mark = self.marks.get(student_id)
+        return mark is not None and mark.custom_mark is not None
+
+    def final_mark(
+        self,
+        student_id: int,
+        attempt: AttemptState | None,
+        score: float | None,
+        percent: float,
+        max_total: int,
+    ) -> float | None:
+        """None while the student is writing, and for an absent one without marks."""
+        mark = self.marks.get(student_id)
+        if self.is_edited(student_id):
+            return float(mark.custom_mark)
+        if attempt is None and score is None or attempt and not attempt.is_finished:
+            return None
+        choice = self.choice if mark is None or mark.choice == "custom" else mark.choice
+        return score or 0 if choice == "score" else reduced_score(score or 0, percent, max_total)
+
+
+def attempt_states(
+    db: Session, week_ids: Iterable[int], student_id: int | None = None
+) -> dict[tuple[int, int], AttemptState]:
+    """By (week id, student id). Students who have not started are missing."""
+    stmt = (
+        select(
+            CatAttempt.week_id,
+            CatAttempt.student_id,
+            CatAttempt.finished_at,
+            func.count(CatSwitch.id),
+        )
+        .outerjoin(
+            CatSwitch,
+            and_(CatSwitch.attempt_id == CatAttempt.id, CatSwitch.ignored.is_(False)),
+        )
+        .where(CatAttempt.week_id.in_(week_ids))
+        .group_by(CatAttempt.id)
     )
-    return {(week, student): count for week, student, count in rows}
+    if student_id is not None:
+        stmt = stmt.where(CatAttempt.student_id == student_id)
+    return {
+        (week, student): AttemptState(finished_at is not None, switch_count)
+        for week, student, finished_at, switch_count in db.execute(stmt)
+    }
 
 
-def decided_marks(db: Session, week_ids: Iterable[int]) -> dict[tuple[int, int], CatMark]:
-    rows = db.execute(select(CatMark).where(CatMark.week_id.in_(week_ids))).scalars()
-    return {(mark.week_id, mark.student_id): mark for mark in rows}
+def final_mark_rules(db: Session, week_ids: Iterable[int]) -> dict[int, FinalMarkRule]:
+    """By week id."""
+    rules: dict[int, FinalMarkRule] = defaultdict(FinalMarkRule)
+    for mark in db.execute(select(CatMark).where(CatMark.week_id.in_(week_ids))).scalars():
+        rules[mark.week_id].marks[mark.student_id] = mark
+    return rules
 
 
 def count_switches(db: Session, attempt_id: int) -> int:

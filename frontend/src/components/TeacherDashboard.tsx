@@ -1,11 +1,9 @@
 import {
   AlertTriangle,
-  CheckCircle2,
   ClipboardList,
   FileCode2,
   FlaskConical,
   GraduationCap,
-  Hourglass,
   ListChecks,
   Send,
   Timer,
@@ -17,17 +15,7 @@ import { AdminWeek } from '../types/admin';
 import { Lab } from '../types/lab';
 import { TeacherDashboard as Dashboard } from '../types/progress';
 import { formatDateTime, formatWeekName } from '../utils/format';
-import { scoringItems } from './AdminDashboard';
-import {
-  BarList,
-  count,
-  DailyColumns,
-  FeedItem,
-  FeedList,
-  plural,
-  RefreshButton,
-  StatCard,
-} from './AdminShared';
+import { count, FeedItem, FeedList, plural, RefreshButton, StatCard } from './AdminShared';
 import { catStatus, CatTable, useTeacherWeeks } from './AdminWeeks';
 import { formatMarks } from './SubmissionScore';
 import { ErrorAlert, useLoaded } from './TeacherWeekMarks';
@@ -75,12 +63,14 @@ const attentionItems = (weeks: AdminWeek[], data: Dashboard, onNavigate: Navigat
       });
     }
   }
-  if (data.evaluation.failed > 0) {
+  const failedWeeks = weeks.filter((week) => week.failed_count > 0);
+  if (failedWeeks.length > 0) {
+    const failed = failedWeeks.reduce((total, week) => total + week.failed_count, 0);
     items.push({
       key: 'failed',
       icon: AlertTriangle,
-      text: `${plural(data.evaluation.failed, 'submission')} could not be scored`,
-      note: `In ${plural(weeks.filter((w) => w.failed_count > 0).length, 'assignment or CAT', 'assignments and CATs')}`,
+      text: `${plural(failed, 'submission')} could not be scored`,
+      note: `In ${plural(failedWeeks.length, 'assignment or CAT', 'assignments and CATs')}`,
       isUrgent: true,
       onClick: () => onNavigate('/teacher/submissions/failed'),
     });
@@ -89,7 +79,7 @@ const attentionItems = (weeks: AdminWeek[], data: Dashboard, onNavigate: Navigat
     if (week.cat!.state === 'closed' && week.cat!.finished_count > 0 && !week.cat!.results_released) {
       add(week, 'marks', '/students', {
         icon: ListChecks,
-        text: `Decide and release the marks of ${week.title}`,
+        text: `Release the marks of ${week.title}`,
         note: `${where(week)}, ${week.cat!.finished_count} handed in`,
       });
     }
@@ -192,16 +182,11 @@ export const TeacherDashboard: React.FC<{
 
   const assignments = weeks?.filter((week) => week.kind === 'lab') ?? [];
   const cats = weeks?.filter((week) => week.kind === 'cat') ?? [];
-  const sum = (key: 'completed_count' | 'missing_count') =>
-    assignments.reduce((total, week) => total + week[key], 0);
-  const completed = sum('completed_count');
-  const missing = sum('missing_count');
   const sharedLabs = labs.filter((lab) => !lab.is_owner).length;
   const nextCats = cats
     .filter((week) => ['open', 'upcoming'].includes(catStatus(week)))
     .sort((a, b) => a.cat!.starts_at.localeCompare(b.cat!.starts_at))
     .slice(0, 5);
-  const evaluation = data?.evaluation;
   const attention = weeks && data ? attentionItems(weeks, data, onNavigate) : [];
   const activity = data ? activityItems(data, onNavigate) : [];
 
@@ -224,7 +209,7 @@ export const TeacherDashboard: React.FC<{
 
         <ErrorAlert message={error} />
 
-        {!data || !evaluation || !weeks ? (
+        {!data || !weeks ? (
           !error && <p className="loading-text">Loading dashboard...</p>
         ) : (
           <div className="stats-grid stats-grid-wide dashboard-stats dashboard-stats-4">
@@ -257,41 +242,11 @@ export const TeacherDashboard: React.FC<{
               )} upcoming`}
               onClick={() => onNavigate('/teacher/cats')}
             />
-            <StatCard
-              label="Pending assignments"
-              icon={Hourglass}
-              value={count(missing)}
-              note="Not yet completed by a student"
-              onClick={() => onNavigate('/teacher/students/pending')}
-            />
-            <StatCard
-              label="Completed assignments"
-              icon={CheckCircle2}
-              value={count(completed)}
-              note={`of ${count(completed + missing)}, counted per student`}
-              onClick={() => onNavigate('/teacher/students')}
-            />
-            <StatCard
-              label="Submissions"
-              icon={Send}
-              value={count(evaluation.total)}
-              note={`${count(evaluation.daily[evaluation.daily.length - 1].count)} today`}
-              onClick={() => onNavigate('/teacher/submissions')}
-            />
-            <StatCard
-              label="Waiting to be scored"
-              icon={ListChecks}
-              value={count(evaluation.pending)}
-              note={`${count(evaluation.failed)} failed`}
-              onClick={() =>
-                onNavigate(`/teacher/submissions/${evaluation.failed > 0 ? 'failed' : 'pending'}`)
-              }
-            />
           </div>
         )}
       </section>
 
-      {data && evaluation && weeks && (
+      {data && weeks && (
         <>
           <div className="dashboard-charts dashboard-charts-even">
             <section className="portal-section subsection">
@@ -319,28 +274,6 @@ export const TeacherDashboard: React.FC<{
               ) : (
                 <FeedList items={activity} />
               )}
-            </section>
-          </div>
-
-          <div className="dashboard-charts">
-            <section className="portal-section subsection">
-              <h2 className="subsection-title">
-                Submissions per day, last {evaluation.daily.length} days
-              </h2>
-              {evaluation.daily.some((d) => d.count > 0) ? (
-                <DailyColumns days={evaluation.daily} />
-              ) : (
-                <p className="muted-text">Nobody submitted code in these days.</p>
-              )}
-            </section>
-            <section className="portal-section subsection">
-              <h2 className="subsection-title">Scoring of all submissions</h2>
-              <BarList items={scoringItems(evaluation)} unit="submissions" />
-              <p className="muted-text">
-                {evaluation.average_percent === null
-                  ? 'No submission has been scored yet.'
-                  : `The average score is ${evaluation.average_percent}%.`}
-              </p>
             </section>
           </div>
 

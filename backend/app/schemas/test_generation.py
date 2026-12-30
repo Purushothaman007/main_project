@@ -95,7 +95,8 @@ class GenerationStateResponse(BaseModel):
     # Program that accepts any correct answer. None means an exact match is needed.
     checker: str | None
     job: GenerationJobResponse | None
-    points: int
+    # None in the question bank, where the points depend on the week.
+    points: int | None
     submission_count: int
     test_cases: list[QuestionTestResponse]
 

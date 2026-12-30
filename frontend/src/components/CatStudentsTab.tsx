@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  decideCatMarksApi,
+  chooseFinalMarksApi,
+  editFinalMarkApi,
   extractApiError,
   getCatOverviewApi,
   giveExtraTimeApi,
@@ -8,9 +9,10 @@ import {
   releaseCatMarksApi,
   stopCatApi,
 } from '../api/client';
-import { CatOverview, CatSettings, CatStudent, CatSwitch, MarkChoice } from '../types/cat';
+import { CatOverview, CatSettings, CatStudent, CatSwitch, FinalChoice } from '../types/cat';
 import { TeacherWeekDetail } from '../types/weeklyLab';
 import { downloadCsv, formatDateTime, formatTimeLeft, matchesSearch } from '../utils/format';
+import { plural } from './AdminShared';
 import { confirmAction } from './ConfirmDialog';
 import { Modal } from './Modal';
 import { formatMarks } from './SubmissionScore';
@@ -185,7 +187,7 @@ const ExtraTimeDialog: React.FC<DialogProps & { student: CatStudent | null }> = 
   );
 };
 
-const CustomMarkDialog: React.FC<DialogProps & { student: CatStudent; maxTotal: number }> = ({
+const EditMarkDialog: React.FC<DialogProps & { student: CatStudent; maxTotal: number }> = ({
   labId,
   weekId,
   run,
@@ -195,21 +197,19 @@ const CustomMarkDialog: React.FC<DialogProps & { student: CatStudent; maxTotal: 
   student,
   maxTotal,
 }) => {
-  const [mark, setMark] = useState(String(student.final_mark ?? student.reduced_score ?? ''));
+  const [mark, setMark] = useState(String(student.final_mark ?? ''));
+  const save = async (newMark: number | null) => {
+    const saved = await run(() => editFinalMarkApi(labId, weekId, student.student_id, newMark));
+    if (saved) onClose();
+  };
+
   return (
     <Modal title={`Final mark of ${student.name}`} onClose={onClose}>
       <form
         className="form-stack"
-        onSubmit={async (e) => {
+        onSubmit={(e) => {
           e.preventDefault();
-          const saved = await run(() =>
-            decideCatMarksApi(labId, weekId, {
-              student_ids: [student.student_id],
-              choice: 'custom',
-              custom_mark: Number(mark),
-            })
-          );
-          if (saved) onClose();
+          void save(Number(mark));
         }}
       >
         <ErrorAlert message={error} />
@@ -218,9 +218,9 @@ const CustomMarkDialog: React.FC<DialogProps & { student: CatStudent; maxTotal: 
           {marksOrDash(student.reduced_score)}
         </p>
         <div className="field">
-          <label htmlFor="custom-mark">Final mark (out of {maxTotal})</label>
+          <label htmlFor="edit-mark">Final mark (out of {maxTotal})</label>
           <input
-            id="custom-mark"
+            id="edit-mark"
             type="number"
             min={0}
             max={maxTotal}
@@ -235,6 +235,16 @@ const CustomMarkDialog: React.FC<DialogProps & { student: CatStudent; maxTotal: 
           <button type="submit" className="btn btn-primary" disabled={isBusy}>
             {isBusy ? 'Saving...' : 'Save Mark'}
           </button>
+          {student.is_edited && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={isBusy}
+              onClick={() => void save(null)}
+            >
+              Undo Edit
+            </button>
+          )}
         </div>
       </form>
     </Modal>
@@ -242,11 +252,11 @@ const CustomMarkDialog: React.FC<DialogProps & { student: CatStudent; maxTotal: 
 };
 
 type OpenDialog =
-  | { kind: 'switches' | 'custom'; studentId: number }
+  | { kind: 'switches' | 'mark'; studentId: number }
   | { kind: 'time'; studentId: number | null }
   | null;
 
-/** Live view of a CAT, and the final marks after it. */
+/** The Result tab: a live view of a CAT, and the final marks after it. */
 export const CatStudentsTab: React.FC<{
   labId: number;
   week: TeacherWeekDetail;
@@ -296,7 +306,7 @@ export const CatStudentsTab: React.FC<{
   const count = (status: CatStudent['status']) =>
     data.students.filter((s) => s.status === status).length;
   const students = data.students.filter((s) => matchesSearch(search, [s.roll_no, s.name, s.email]));
-  const undecided = data.students.filter((s) => s.status === 'finished' && s.choice === null);
+  const editedCount = data.students.filter((s) => s.is_edited).length;
   const isReleased = data.settings.results_released;
 
   const openDialog = (next: OpenDialog) => {
@@ -305,8 +315,16 @@ export const CatStudentsTab: React.FC<{
   };
   const closeDialog = () => openDialog(null);
 
-  const decide = (studentIds: number[], choice: MarkChoice | null) =>
-    run(() => decideCatMarksApi(labId, weekId, { student_ids: studentIds, choice }));
+  const handleFinalChoice = async (choice: FinalChoice) => {
+    const isConfirmed =
+      !isReleased ||
+      (await confirmAction({
+        title: 'Change the final marks of all students?',
+        message: 'The marks are released, so students see the new ones at once.',
+        confirmLabel: 'Change Marks',
+      }));
+    if (isConfirmed) await run(() => chooseFinalMarksApi(labId, weekId, choice));
+  };
 
   const handleStop = async () => {
     const isConfirmed = await confirmAction({
@@ -386,11 +404,11 @@ export const CatStudentsTab: React.FC<{
           <button
             type="button"
             className={`btn ${isReleased ? 'btn-secondary' : 'btn-primary'}`}
-            disabled={isBusy || (!isReleased && (isLive || isScoring || undecided.length > 0))}
+            disabled={isBusy || (!isReleased && (isLive || isScoring))}
             title={
               isReleased
                 ? 'Students can see their final marks'
-                : 'Possible when the CAT is over and every final mark is decided'
+                : 'Possible when the CAT is over and all code is scored'
             }
             onClick={() => void run(() => releaseCatMarksApi(labId, weekId, !isReleased))}
           >
@@ -405,30 +423,28 @@ export const CatStudentsTab: React.FC<{
         {data.state === 'closed' && 'The CAT is over. '}
         {count('active')} writing, {count('finished')} submitted, {count('absent')} not started.
         {isScoring && ` Scoring ${data.pending_count} submissions, marks may still change.`}
-        {isReleased && ' Students can see their final marks.'}
+        {isReleased &&
+          (week.is_published
+            ? ' Students can see their final marks.'
+            : ' The marks are released, but students see them only while the CAT is published.')}
       </p>
 
-      {undecided.length > 0 && !isLive && (
-        <div className="marks-bar">
-          <span>
-            {undecided.length} final {undecided.length === 1 ? 'mark is' : 'marks are'} not decided.
-          </span>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
+      {data.students.length > 0 && (
+        <div className="final-choice">
+          <label htmlFor="final-choice">Final mark for all students</label>
+          <select
+            id="final-choice"
+            className="lang-select"
+            value={data.final_choice}
             disabled={isBusy}
-            onClick={() => void decide(undecided.map((s) => s.student_id), 'reduced')}
+            onChange={(e) => void handleFinalChoice(e.target.value as FinalChoice)}
           >
-            Use Reduced Score for These
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            disabled={isBusy}
-            onClick={() => void decide(undecided.map((s) => s.student_id), 'score')}
-          >
-            Use Full Score for These
-          </button>
+            <option value="reduced">Score after reduction</option>
+            <option value="score">Full score, no reduction</option>
+          </select>
+          {editedCount > 0 && (
+            <span className="muted-text">{plural(editedCount, 'edited mark')} not affected</span>
+          )}
         </div>
       )}
 
@@ -488,49 +504,36 @@ export const CatStudentsTab: React.FC<{
                   <td>
                     <div className="score-cell">
                       <strong>{marksOrDash(s.final_mark)}</strong>
-                      <select
-                        aria-label={`Final mark of ${s.name}`}
-                        className="lang-select"
-                        value={s.choice ?? ''}
-                        disabled={isBusy || s.status === 'active'}
-                        onChange={(e) => {
-                          const choice = e.target.value as MarkChoice | '';
-                          if (choice === 'custom') {
-                            openDialog({ kind: 'custom', studentId: s.student_id });
-                          } else {
-                            void decide([s.student_id], choice || null);
-                          }
-                        }}
-                      >
-                        <option value="">Not decided</option>
-                        <option value="score">Full score</option>
-                        <option value="reduced">Reduced score</option>
-                        <option value="custom">Other mark</option>
-                      </select>
-                      {s.choice === 'custom' && (
-                        <button
-                          type="button"
-                          className="link-button"
-                          aria-label={`Change the mark of ${s.name}`}
-                          onClick={() => openDialog({ kind: 'custom', studentId: s.student_id })}
-                        >
-                          Change
-                        </button>
+                      {s.is_edited && (
+                        <span className="status-pill status-pill-info">Edited</span>
                       )}
                     </div>
                   </td>
                   <td>
-                    {s.status !== 'absent' && (
-                      <button
-                        type="button"
-                        className="link-button"
-                        aria-label={`Give ${s.name} more time`}
-                        disabled={isBusy}
-                        onClick={() => openDialog({ kind: 'time', studentId: s.student_id })}
-                      >
-                        {s.status === 'finished' ? 'Open again' : 'Give time'}
-                      </button>
-                    )}
+                    <div className="mark-actions">
+                      {s.status !== 'active' && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          aria-label={`Edit the mark of ${s.name}`}
+                          disabled={isBusy}
+                          onClick={() => openDialog({ kind: 'mark', studentId: s.student_id })}
+                        >
+                          Edit Mark
+                        </button>
+                      )}
+                      {s.status !== 'absent' && (
+                        <button
+                          type="button"
+                          className="link-button"
+                          aria-label={`Give ${s.name} more time`}
+                          disabled={isBusy}
+                          onClick={() => openDialog({ kind: 'time', studentId: s.student_id })}
+                        >
+                          {s.status === 'finished' ? 'Open again' : 'Give time'}
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -542,8 +545,8 @@ export const CatStudentsTab: React.FC<{
       {dialog?.kind === 'switches' && dialogStudent && (
         <SwitchesDialog {...dialogProps} student={dialogStudent} />
       )}
-      {dialog?.kind === 'custom' && dialogStudent && (
-        <CustomMarkDialog {...dialogProps} student={dialogStudent} maxTotal={data.max_total} />
+      {dialog?.kind === 'mark' && dialogStudent && (
+        <EditMarkDialog {...dialogProps} student={dialogStudent} maxTotal={data.max_total} />
       )}
       {dialog?.kind === 'time' && (
         <ExtraTimeDialog {...dialogProps} student={dialogStudent ?? null} />

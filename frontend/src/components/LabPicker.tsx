@@ -8,9 +8,19 @@ export const LabPicker: React.FC<{
   labs: FilterOption[];
   /** Weeks of a lab. Left out when only a lab is needed. */
   weeksOf?: (labId: number) => FilterOption[];
+  weekLabel?: string;
+  noWeeksText?: string;
   onClose: () => void;
   onPick: (labId: number, weekId: number | null) => void;
-}> = ({ title, labs, weeksOf, onClose, onPick }) => {
+}> = ({
+  title,
+  labs,
+  weeksOf,
+  weekLabel = 'Week',
+  noWeeksText = 'This lab has no weeks yet. Create a week first.',
+  onClose,
+  onPick,
+}) => {
   const [labId, setLabId] = useState(labs[0].value);
   const weeks = weeksOf?.(Number(labId)) ?? null;
   const [weekChoice, setWeekChoice] = useState('');
@@ -38,9 +48,9 @@ export const LabPicker: React.FC<{
         </div>
         {weeks && (
           <div className="field">
-            <label htmlFor="pick-week">Week</label>
+            <label htmlFor="pick-week">{weekLabel}</label>
             {weeks.length === 0 ? (
-              <p className="muted-text">This lab has no weeks yet. Create a week first.</p>
+              <p className="muted-text">{noWeeksText}</p>
             ) : (
               <select
                 id="pick-week"

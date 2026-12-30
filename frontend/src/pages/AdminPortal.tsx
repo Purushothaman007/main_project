@@ -1,11 +1,9 @@
 import {
-  BookOpen,
-  ClipboardList,
   FlaskConical,
   Gauge,
   LayoutDashboard,
   LucideIcon,
-  Timer,
+  UserPlus,
   Users,
 } from 'lucide-react';
 import React, { useState } from 'react';
@@ -16,6 +14,7 @@ import { AdminEvaluation } from '../components/AdminEvaluation';
 import { AdminLabPage, AdminLabs } from '../components/AdminLabs';
 import { AdminWeeks } from '../components/AdminWeeks';
 import { MaterialsPage } from '../components/MaterialList';
+import { BackLink } from '../components/PageHeader';
 import { PortalLayout, PortalSidebar } from '../components/PortalLayout';
 import { ScoringStatus } from '../types/admin';
 import { User } from '../types/auth';
@@ -32,12 +31,13 @@ interface AdminPortalProps {
 const PAGES: { path: string; label: string; icon: LucideIcon }[] = [
   { path: '/admin', label: 'Dashboard', icon: LayoutDashboard },
   { path: '/admin/accounts', label: 'Accounts', icon: Users },
+  { path: '/admin/teachers', label: 'Add Teacher', icon: UserPlus },
   { path: '/admin/labs', label: 'Labs', icon: FlaskConical },
-  { path: '/admin/assignments', label: 'Assignments', icon: ClipboardList },
-  { path: '/admin/cats', label: 'CATs', icon: Timer },
   { path: '/admin/evaluation', label: 'Evaluation', icon: Gauge },
-  { path: '/admin/materials', label: 'Study Materials', icon: BookOpen },
 ];
+
+/** Opened from the numbers on the dashboard, so they are not in the sidebar. */
+const DASHBOARD_PAGES = ['/admin/assignments', '/admin/cats', '/admin/materials'];
 
 /** The page for a path. Add Teacher and the profile stay in the portal itself. */
 const AdminPage: React.FC<{ path: string; onNavigate: (path: string) => void }> = ({
@@ -78,6 +78,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 }) => {
   const isProfilePage = currentPath === '/profile';
   const isAddTeacherPage = currentPath === '/admin/teachers';
+  const isDashboardPage = DASHBOARD_PAGES.includes(currentPath);
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -110,35 +111,40 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   };
 
   const sidebar: PortalSidebar = {
-    action: {
-      label: '+ Add Teacher',
-      onClick: () => {
-        setError(null);
-        setCreatedTeacher(null);
-        onNavigate('/admin/teachers');
-      },
-    },
     links: PAGES.map(({ path, label, icon }) => ({
       label,
       icon,
-      active: currentPath === path || (path !== '/admin' && currentPath.startsWith(`${path}/`)),
-      onClick: () => onNavigate(path),
+      active:
+        path === '/admin'
+          ? currentPath === path || isDashboardPage
+          : currentPath === path || currentPath.startsWith(`${path}/`),
+      onClick: () => {
+        // The messages of Add Teacher are about the last account.
+        setError(null);
+        setCreatedTeacher(null);
+        onNavigate(path);
+      },
     })),
   };
 
   return (
     <PortalLayout
       title="Admin Portal"
-      user={user}
       onLogout={onLogout}
       onHome={() => onNavigate('/admin')}
       onProfile={() => onNavigate('/profile')}
+      isProfileOpen={isProfilePage}
       sidebar={sidebar}
     >
       {isProfilePage ? (
         <ProfilePage user={user} onSaved={onUserChange} />
       ) : !isAddTeacherPage ? (
-        <AdminPage path={currentPath} onNavigate={onNavigate} />
+        <>
+          {isDashboardPage && (
+            <BackLink onClick={() => onNavigate('/admin')}>Back to Dashboard</BackLink>
+          )}
+          <AdminPage path={currentPath} onNavigate={onNavigate} />
+        </>
       ) : (
         <section className="portal-section">
           <div className="section-header">

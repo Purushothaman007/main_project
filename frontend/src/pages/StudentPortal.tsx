@@ -231,13 +231,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         onClick: () => onNavigate('/student'),
       },
     ],
-    hasAccountLinks: true,
   };
 
   return (
     <PortalLayout
       title="Student Portal"
-      user={user}
       onLogout={onLogout}
       onHome={() => onNavigate('/student/labs')}
       onProfile={() => onNavigate('/profile')}

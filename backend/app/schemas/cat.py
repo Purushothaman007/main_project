@@ -4,6 +4,8 @@ from typing import Annotated, Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 Percent = Annotated[float, Field(ge=0, le=100)]
+# The full score, or the score after the reductions for leaving the exam screen.
+FinalChoice = Literal["score", "reduced"]
 
 
 class CatSettingsRequest(BaseModel):
@@ -131,8 +133,9 @@ class CatStudent(BaseModel):
     # None when there is nothing to mark yet.
     score: float | None = None
     reduced_score: float | None = None
-    choice: Literal["score", "reduced", "custom"] | None = None
     final_mark: float | None = None
+    # The teacher entered the final mark of this student.
+    is_edited: bool = False
 
 
 class CatOverview(BaseModel):
@@ -140,6 +143,8 @@ class CatOverview(BaseModel):
     state: Literal["upcoming", "open", "closed"]
     max_total: int
     pending_count: int
+    # What counts as the final mark of every student whose mark is not edited.
+    final_choice: FinalChoice
     students: list[CatStudent]
 
 
@@ -159,19 +164,18 @@ class IgnoreSwitchRequest(BaseModel):
     ignored: bool
 
 
-class CatMarksRequest(BaseModel):
+class FinalChoiceRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    student_ids: list[int] = Field(..., min_length=1, max_length=1000)
-    # None takes the decision back.
-    choice: Literal["score", "reduced", "custom"] | None
-    custom_mark: float | None = Field(default=None, ge=0)
+    choice: FinalChoice
 
-    @model_validator(mode="after")
-    def check_mark(self) -> "CatMarksRequest":
-        if (self.choice == "custom") != (self.custom_mark is not None):
-            raise ValueError("Enter the final mark.")
-        return self
+
+class EditMarkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    student_id: int
+    # None takes the edit back.
+    mark: float | None = Field(..., ge=0)
 
 
 class ReleaseRequest(BaseModel):

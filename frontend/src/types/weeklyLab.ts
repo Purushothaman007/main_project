@@ -114,16 +114,20 @@ export interface TestCaseItem {
   status: 'draft' | 'approved' | 'stale';
 }
 
-export interface QuestionUpsertRequest {
+/** What belongs to a question itself, without its place in a week. */
+export interface QuestionContentRequest {
   title: string;
   problem_statement: string;
-  input_format?: string | null;
-  output_format?: string | null;
-  constraints_text?: string | null;
+  input_format: string | null;
+  output_format: string | null;
+  constraints_text: string | null;
+  test_cases: TestCaseInput[];
+}
+
+export interface QuestionUpsertRequest extends QuestionContentRequest {
   points: number;
   sequence_number: number;
   is_published: boolean;
-  test_cases: TestCaseInput[];
 }
 
 export interface TeacherQuestionDetail {
@@ -301,6 +305,47 @@ export interface QuestionBankItem {
   week_count: number;
 }
 
+/** A week that has a question. */
+export interface QuestionUse {
+  lab_id: number;
+  lab_name: string;
+  week_id: number;
+  week_number: number;
+  week_title: string;
+  kind: WeekKind;
+  /** Students can open the question there. */
+  is_open: boolean;
+  /** False when the week has its own version, so changes in the bank do not reach it. */
+  is_current: boolean;
+}
+
+/** A question the teacher made. */
+export interface BankQuestion {
+  /** Stays the same when the question gets a new version. */
+  id: number;
+  /** The newest version. This is what gets added to a week. */
+  question_id: number;
+  title: string;
+  version: number;
+  created_at: string;
+  has_solution: boolean;
+  sample_count: number;
+  hidden_test_count: number;
+  /** Generated test cases waiting for approval or outdated by an edit. */
+  pending_test_count: number;
+  uses: QuestionUse[];
+  /** Weeks in labs this teacher cannot open. */
+  other_use_count: number;
+}
+
+export interface BankQuestionDetail extends BankQuestion {
+  problem_statement: string;
+  input_format: string | null;
+  output_format: string | null;
+  constraints_text: string | null;
+  test_cases: TestCaseItem[];
+}
+
 export interface QuestionSolution {
   language: SupportedLanguage;
   source_code: string;
@@ -348,7 +393,8 @@ export interface GenerationState {
   /** Python program that accepts any correct answer, or null for an exact match. */
   checker: string | null;
   job: GenerationJob | null;
-  points: number;
+  /** null in the question bank, where the points depend on the week. */
+  points: number | null;
   submission_count: number;
   test_cases: QuestionTest[];
 }

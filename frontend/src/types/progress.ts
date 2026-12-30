@@ -1,4 +1,4 @@
-import { AdminSubmission, EvaluationSummary } from './admin';
+import { AdminSubmission } from './admin';
 import { CatState, StudentCat } from './cat';
 import { WeekKind } from './weeklyLab';
 
@@ -48,7 +48,6 @@ export interface StudentProgressDetail extends StudentProgress {
 export interface TeacherDashboard {
   /** Each student once, however many labs they share with this teacher. */
   student_count: number;
-  evaluation: EvaluationSummary;
   recent_submissions: AdminSubmission[];
   recent_joins: {
     student_id: number;

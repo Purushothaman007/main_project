@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.models.cat import CatAttempt
+from app.models.cat import CatAttempt, CatMark
 from app.models.code_submission import CodeSubmission
 from app.models.lab_enrollment import LabEnrollment
 from app.schemas.execute import ExecutionResponse
@@ -307,6 +307,10 @@ def test_reconnecting_after_a_crash(cat):
     cat.act("asha", "heartbeat", 409)  # the old browser has lost the exam
 
 
+def _finals(overview):
+    return [s["final_mark"] for s in overview["students"]]
+
+
 def test_final_marks_and_release(cat):
     call = cat.env.call
     asha, bala = cat.env.ids["asha"], cat.env.ids["bala"]
@@ -315,37 +319,93 @@ def test_final_marks_and_release(cat):
     for _ in range(2):
         cat.act("asha", "leave", kind="tab")
         cat.act("asha", "return")
+    lab = f"/api/teacher/labs/{cat.lab_id}/scores"
+    assert _finals(cat.teacher("GET")) == [None, None]  # still writing, not started
+    assert call("teacher", "GET", lab)["students"][0]["week_totals"] == [None]
     cat.teacher("PUT", "/release", 409, released=True)
     cat.teacher("POST", "/stop")
     cat.teacher("PUT", "/release", 409, released=True)  # still scoring
     cat.grade_all()
-    assert "1 more student" in cat.teacher("PUT", "/release", 409, released=True)["detail"]
-    lab = f"/api/teacher/labs/{cat.lab_id}/scores"
-    assert call("teacher", "GET", lab)["students"][0]["week_totals"] == [None]
 
-    def decide(expect=200, **body):
-        return call("teacher", "PUT", f"{cat.cat_url}/marks", expect, json=body)
+    # Nothing has to be decided: the reduced score counts until the teacher changes it.
+    overview = cat.teacher("GET")
+    assert overview["final_choice"] == "reduced" and _finals(overview) == [26, None]
+    assert _finals(cat.teacher("PUT", "/final-choice", choice="score")) == [30, None]
+    assert call("teacher", "GET", lab)["students"][0]["week_totals"] == [30]
 
-    decide(422, student_ids=[asha], choice="custom")
-    decide(422, student_ids=[asha], choice="custom", custom_mark=41)
-    decide(404, student_ids=[999], choice="score")
-    finals = [
-        decide(student_ids=[asha], **choice)["students"][0]["final_mark"]
-        for choice in (
-            {"choice": "score"}, {"choice": "custom", "custom_mark": 27.5}, {"choice": "reduced"}
-        )
-    ]
-    assert finals == [30, 27.5, 26]
-    decide(student_ids=[bala], choice="custom", custom_mark=12)  # absent, for example ill
+    cat.teacher("PUT", "/marks", 422, student_id=asha)
+    cat.teacher("PUT", "/marks", 422, student_id=asha, mark=41)
+    cat.teacher("PUT", "/marks", 404, student_id=999, mark=5)
+    cat.teacher("PUT", "/final-choice", 422, choice="custom")
+    cat.teacher("PUT", "/marks", student_id=asha, mark=27.5)
+    edited = cat.teacher("PUT", "/marks", student_id=bala, mark=12)  # absent, for example ill
+    assert _finals(edited) == [27.5, 12]
+    assert [s["is_edited"] for s in edited["students"]] == [True, True]
+    # Edited marks stay, and taking the edit back uses the choice for everyone.
+    for choice, mark in (("reduced", 26), ("score", 30)):
+        overview = cat.teacher("PUT", "/final-choice", choice=choice)
+        assert overview["final_choice"] == choice and _finals(overview) == [27.5, 12]
+        overview = cat.teacher("PUT", "/marks", student_id=asha, mark=None)
+        assert _finals(overview) == [mark, 12] and not overview["students"][0]["is_edited"]
+        cat.teacher("PUT", "/marks", student_id=asha, mark=27.5)
+    cat.teacher("PUT", "/final-choice", choice="reduced")
+    cat.teacher("PUT", "/marks", student_id=asha, mark=None)
 
     assert call("asha", "GET", cat.exam)["result"] is None
     cat.teacher("PUT", "/release", released=True)
     assert call("asha", "GET", cat.exam)["result"] == {
         "score": 30, "reduction_percent": 10, "final_mark": 26
     }
+    assert call("bala", "GET", cat.exam)["result"]["final_mark"] == 12
     scores = call("teacher", "GET", lab)
     assert scores["weeks"][0]["kind"] == "cat" and scores["max_total"] == 40
     assert [s["total"] for s in scores["students"]] == [26, 12]
+
+    # Opened again: no final mark until this student has submitted.
+    cat.teacher("POST", "/extra-time", student_id=asha, minutes=5)
+    assert _finals(cat.teacher("GET")) == [None, 12]
+    assert call("asha", "GET", cat.exam)["result"] is None
+
+
+def test_the_choice_counts_for_students_who_come_later(cat):
+    with cat.env.Session() as db:
+        db.query(LabEnrollment).filter_by(student_id=cat.env.ids["asha"]).delete()
+        db.commit()
+    cat.teacher("PUT", "/final-choice", choice="score")
+    with cat.env.Session() as db:
+        db.add(LabEnrollment(lab_id=cat.lab_id, student_id=cat.env.ids["asha"]))
+        db.commit()
+    cat.start()
+    cat.question("asha", "PUT", 1, "/draft", language="python", source_code="print(1)")
+    for _ in range(2):
+        cat.act("asha", "leave", kind="tab")
+        cat.act("asha", "return")
+    cat.act("asha", "finish")
+    cat.grade_all()
+    assert _finals(cat.teacher("GET")) == [30, None]
+    # Someone who handed in nothing has zero marks.
+    cat.start("bala")
+    cat.act("bala", "finish")
+    assert _finals(cat.teacher("GET")) == [30, 0]
+
+
+def test_marks_decided_by_an_older_version_stay(cat):
+    asha, bala = cat.env.ids["asha"], cat.env.ids["bala"]
+    for who in ("asha", "bala"):
+        cat.start(who)
+        cat.question(who, "PUT", 1, "/draft", language="python", source_code="print(1)")
+        for _ in range(2):
+            cat.act(who, "leave", kind="tab")
+            cat.act(who, "return")
+        cat.act(who, "finish")
+    cat.grade_all()
+    with cat.env.Session() as db:
+        db.add(CatMark(week_id=cat.id, student_id=asha, choice="custom", custom_mark=7))
+        db.add(CatMark(week_id=cat.id, student_id=bala, choice="score"))
+        db.commit()
+    assert _finals(cat.teacher("GET")) == [7, 30]
+    assert _finals(cat.teacher("PUT", "/marks", student_id=asha, mark=None)) == [30, 30]
+    assert _finals(cat.teacher("PUT", "/final-choice", choice="reduced")) == [26, 26]
 
 
 def test_running_code_and_hints_during_a_cat(cat, monkeypatch):

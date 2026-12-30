@@ -79,7 +79,12 @@ class CatSwitch(Base):
 
 
 class CatMark(Base):
-    """The teacher's decision on a student's final mark."""
+    """The final mark of a student.
+
+    `choice` is the same for all students of a CAT. `custom_mark` is set when the teacher
+    edited the mark of this student, and then counts instead. Older rows of edited marks
+    have the choice "custom".
+    """
 
     __tablename__ = "cat_marks"
     __table_args__ = {"schema": "public"}

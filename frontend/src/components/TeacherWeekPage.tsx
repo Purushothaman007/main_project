@@ -27,7 +27,7 @@ import { toWeekFields, toWeekRequest, validateWeekFields, WeekFields } from './W
 export const WEEK_TABS = {
   details: 'Details',
   questions: 'Questions',
-  students: 'Students & Final Marks',
+  students: 'Result',
   materials: 'Study Material',
   submissions: 'Submissions',
   scores: 'Scores',
@@ -474,8 +474,8 @@ export const TeacherWeekPage: React.FC<{
           )}
           {week.kind === 'cat' && (tab === 'scores' || tab === 'statistics') && (
             <p className="table-note">
-              These are the marks before reductions for leaving the exam screen. Decide the final
-              marks in the {WEEK_TABS.students} tab.
+              These are the marks before reductions for leaving the exam screen. The final marks are
+              in the {WEEK_TABS.students} tab.
             </p>
           )}
           {tab === 'submissions' &&

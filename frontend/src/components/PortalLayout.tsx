@@ -1,6 +1,5 @@
 import { LogOut, LucideIcon, UserRound } from 'lucide-react';
 import React, { useEffect, useRef } from 'react';
-import { User } from '../types/auth';
 
 export interface PortalNavItem {
   label: string;
@@ -9,17 +8,13 @@ export interface PortalNavItem {
   onClick: () => void;
 }
 
+/** Profile and Sign out come below these links. Without a sidebar, Sign out is in the header. */
 export interface PortalSidebar {
-  /** Main action, shown above the links. */
-  action?: { label: string; onClick: () => void };
   links: PortalNavItem[];
-  /** Shows Profile and Sign out below the links. Sign out is then not in the header. */
-  hasAccountLinks?: boolean;
 }
 
 interface PortalLayoutProps {
   title: string;
-  user: User;
   onLogout: () => void;
   onHome?: () => void;
   onProfile?: () => void;
@@ -46,7 +41,6 @@ const SidebarLink: React.FC<{ item: PortalNavItem }> = ({ item }) => (
 
 export const PortalLayout: React.FC<PortalLayoutProps> = ({
   title,
-  user,
   onLogout,
   onHome,
   onProfile,
@@ -57,7 +51,6 @@ export const PortalLayout: React.FC<PortalLayoutProps> = ({
 }) => {
   const isWorkspace = variant === 'workspace';
   const navRef = useRef<HTMLElement>(null);
-  const hasAccountLinks = !isWorkspace && sidebar?.hasAccountLinks;
   const openLink = isProfileOpen
     ? 'Profile'
     : sidebar?.links.find((item) => item.active)?.label;
@@ -93,21 +86,7 @@ export const PortalLayout: React.FC<PortalLayoutProps> = ({
           </button>
 
           <div className="portal-user-bar">
-            {/* Teachers and students have Profile in the sidebar instead. */}
-            {user.role === 'admin' && (
-              <button
-                type="button"
-                className="user-identity user-identity-button"
-                title="My profile"
-                onClick={onProfile}
-              >
-                <span className="user-name">{user.name}</span>
-                <span className="user-meta">
-                  {user.email} &middot; <span className="role-label">{user.role}</span>
-                </span>
-              </button>
-            )}
-            {!hasAccountLinks && (
+            {(isWorkspace || !sidebar) && (
               <button
                 type="button"
                 className={`btn btn-secondary ${isWorkspace ? 'btn-sm' : ''}`}
@@ -126,35 +105,24 @@ export const PortalLayout: React.FC<PortalLayoutProps> = ({
         <div className="portal-body">
           {sidebar && (
             <nav ref={navRef} className="portal-sidebar" aria-label={`${title} navigation`}>
-              {sidebar.action && (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={sidebar.action.onClick}
-                >
-                  {sidebar.action.label}
-                </button>
-              )}
               {sidebar.links.map((item) => (
                 <SidebarLink key={item.label} item={item} />
               ))}
-              {hasAccountLinks && (
-                <div className="sidebar-account">
-                  {onProfile && (
-                    <SidebarLink
-                      item={{
-                        label: 'Profile',
-                        icon: UserRound,
-                        active: isProfileOpen,
-                        onClick: onProfile,
-                      }}
-                    />
-                  )}
+              <div className="sidebar-account">
+                {onProfile && (
                   <SidebarLink
-                    item={{ label: 'Sign out', icon: LogOut, active: false, onClick: onLogout }}
+                    item={{
+                      label: 'Profile',
+                      icon: UserRound,
+                      active: isProfileOpen,
+                      onClick: onProfile,
+                    }}
                   />
-                </div>
-              )}
+                )}
+                <SidebarLink
+                  item={{ label: 'Sign out', icon: LogOut, active: false, onClick: onLogout }}
+                />
+              </div>
             </nav>
           )}
           <main className="portal-main">{children}</main>

@@ -144,7 +144,9 @@ class TestCaseResponse(BaseModel):
     weight: int = 1
 
 
-class QuestionUpsertRequest(BaseModel):
+class QuestionContentRequest(BaseModel):
+    """What belongs to a question itself, without its place in a week."""
+
     model_config = ConfigDict(extra="forbid")
 
     title: str = Field(..., min_length=1, max_length=200)
@@ -152,9 +154,6 @@ class QuestionUpsertRequest(BaseModel):
     input_format: str | None = Field(default=None, max_length=5000)
     output_format: str | None = Field(default=None, max_length=5000)
     constraints_text: str | None = Field(default=None, max_length=5000)
-    points: int = Field(default=0, ge=0, le=1000)
-    sequence_number: int = Field(default=1, ge=1, le=500)
-    is_published: bool = Field(default=False)
     test_cases: list[TestCaseInput] = Field(default_factory=list)
 
     @field_validator("title", "problem_statement")
@@ -169,6 +168,12 @@ class QuestionUpsertRequest(BaseModel):
     @classmethod
     def clean_optional_fields(cls, value: str | None) -> str | None:
         return _clean_optional_text(value)
+
+
+class QuestionUpsertRequest(QuestionContentRequest):
+    points: int = Field(default=0, ge=0, le=1000)
+    sequence_number: int = Field(default=1, ge=1, le=500)
+    is_published: bool = Field(default=False)
 
 
 class PublishRequest(BaseModel):

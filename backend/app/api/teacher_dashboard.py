@@ -30,14 +30,8 @@ def _my_labs(current_teacher: User = Depends(require_teacher)):
 
 
 @router.get("/dashboard", response_model=TeacherDashboardResponse)
-def get_teacher_dashboard(
-    utc_offset: int = Query(
-        default=0, ge=-840, le=840, description="Minutes ahead of UTC, for the counts per day"
-    ),
-    labs=Depends(_my_labs),
-    db: Session = Depends(get_db),
-):
-    return progress_service.teacher_dashboard(db, labs, utc_offset)
+def get_teacher_dashboard(labs=Depends(_my_labs), db: Session = Depends(get_db)):
+    return progress_service.teacher_dashboard(db, labs)
 
 
 @router.get("/weeks", response_model=list[AdminWeekItem])

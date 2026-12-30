@@ -26,6 +26,7 @@ const ADMIN_ROUTE_RE =
   /^\/admin(\/(teachers|accounts|labs(\/\d+)?|assignments|cats|evaluation(\/(done|pending|failed|unscored))?|materials))?$/;
 const TEACHER_PAGE_RE =
   /^\/teacher(\/(labs|assignments|cats|materials|students(\/(pending|completed))?|submissions(\/(done|pending|failed|unscored))?))?$/;
+const TEACHER_BANK_RE = /^\/teacher\/question-bank(\/(new|\d+(\/tests)?))?$/;
 const TEACHER_LAB_DETAIL_RE = /^\/teacher\/labs\/\d+(\/students\/\d+)?$/;
 const TEACHER_WEEK_NEW_RE = /^\/teacher\/labs\/\d+\/(weeks|cats)\/new$/;
 const TEACHER_WEEK_RE =
@@ -37,6 +38,7 @@ const TEACHER_QUESTION_TESTS_RE = /^\/teacher\/labs\/\d+\/weeks\/\d+\/questions\
 const isAllowedTeacherRoute = (path: string): boolean => {
   return (
     TEACHER_PAGE_RE.test(path) ||
+    TEACHER_BANK_RE.test(path) ||
     path === '/teacher/labs/new' ||
     TEACHER_LAB_DETAIL_RE.test(path) ||
     TEACHER_WEEK_NEW_RE.test(path) ||
@@ -229,7 +231,6 @@ export const App: React.FC = () => {
     return (
       <PortalLayout
         title={user.role === 'teacher' ? 'Teacher Portal' : 'Student Portal'}
-        user={user}
         onLogout={handleLogout}
       >
         <AccountSetup user={user} onSaved={setUser} />

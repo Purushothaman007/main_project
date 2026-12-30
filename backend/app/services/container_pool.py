@@ -9,6 +9,7 @@ from docker.errors import DockerException, APIError
 
 from app.core.config import settings
 from app.core.logging_config import logger
+from app.services.container_owner import owner_labels
 
 
 def start_idle_container(
@@ -30,8 +31,17 @@ def start_idle_container(
         stdin_open=False,
         tty=False,
         detach=True,
+        labels=owner_labels(client),
     )
-    container.start()
+    try:
+        container.start()
+    except Exception:
+        # The caller never gets this container, so nobody else would remove it.
+        try:
+            container.remove(force=True)
+        except Exception as e:
+            logger.warning(f"Could not remove unstarted container {container.id[:8]}: {e}")
+        raise
     return container
 
 

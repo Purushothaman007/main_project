@@ -11,6 +11,7 @@ from docker.errors import DockerException, ImageNotFound, APIError
 from typing import Dict, List, Tuple, Optional
 from app.core.config import settings
 from app.core.logging_config import logger
+from app.services.container_owner import owner_labels
 
 class DockerService:
     def __init__(self):
@@ -97,7 +98,8 @@ class DockerService:
                 user="1000:1000",
                 stdin_open=False,
                 tty=False,
-                detach=True
+                detach=True,
+                labels=owner_labels(self.client)
             )
             t_create_ms = int((time.perf_counter() - t_create_start) * 1000)
 

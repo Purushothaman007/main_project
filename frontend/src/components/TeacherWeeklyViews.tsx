@@ -13,6 +13,13 @@ import { recall, remember } from '../utils/cache';
 import { formatDateTime, formatWeekName, formatWeekNum } from '../utils/format';
 import { BackLink } from './PageHeader';
 import { QuestionBankPicker } from './QuestionBankPicker';
+import {
+  EMPTY_QUESTION,
+  QuestionFields,
+  toQuestionFields,
+  toQuestionRequest,
+  validateQuestionFields,
+} from './QuestionFields';
 import { QuestionSteps } from './TeacherTestGeneration';
 import { WeekActions } from './WeekActions';
 import { toWeekFields, toWeekRequest, validateWeekFields, WeekFields } from './WeekFields';
@@ -20,7 +27,6 @@ import {
   QuestionBankItem,
   TeacherQuestionDetail,
   TeacherWeekSummary,
-  TestCaseInput,
   WeekKind,
 } from '../types/weeklyLab';
 
@@ -303,16 +309,9 @@ export const TeacherQuestionFormPage: React.FC<{
 }> = ({ labId, weekId, questionId, onNavigate }) => {
   const isEdit = questionId !== null;
   const [weekLabel, setWeekLabel] = useState<string>('');
-  const [title, setTitle] = useState('');
-  const [problemStatement, setProblemStatement] = useState('');
-  const [inputFormat, setInputFormat] = useState('');
-  const [outputFormat, setOutputFormat] = useState('');
-  const [constraintsText, setConstraintsText] = useState('');
+  const [fields, setFields] = useState(EMPTY_QUESTION);
   const [points, setPoints] = useState(20);
   const [sequenceNumber, setSequenceNumber] = useState(1);
-  const [testCases, setTestCases] = useState<TestCaseInput[]>([
-    { input_data: '', expected_output: '', is_sample: true, weight: 1 },
-  ]);
 
   const [isLoading, setIsLoading] = useState(true);
   const [isPublished, setIsPublished] = useState(false);
@@ -338,27 +337,10 @@ export const TeacherQuestionFormPage: React.FC<{
             questionId
           );
           if (!cancelled) {
-            setTitle(q.title);
-            setProblemStatement(q.problem_statement);
-            setInputFormat(q.input_format ?? '');
-            setOutputFormat(q.output_format ?? '');
-            setConstraintsText(q.constraints_text ?? '');
+            setFields(toQuestionFields(q));
             setPoints(q.points);
             setSequenceNumber(q.sequence_number);
             setIsPublished(q.is_published);
-            // Generated test cases are managed on the Test Cases page.
-            const ownCases = q.test_cases.filter((tc) => tc.source === 'teacher');
-            setTestCases(
-              ownCases.length > 0
-                ? ownCases.map((tc) => ({
-                    input_data: tc.input_data,
-                    expected_output: tc.expected_output,
-                    is_sample: tc.is_sample,
-                    sequence_number: tc.sequence_number,
-                    weight: tc.weight,
-                  }))
-                : [{ input_data: '', expected_output: '', is_sample: true, weight: 1 }]
-            );
           }
         } else if (!cancelled) {
           const maxSeq = weekData.questions.reduce(
@@ -383,57 +365,21 @@ export const TeacherQuestionFormPage: React.FC<{
     };
   }, [labId, weekId, questionId, isEdit]);
 
-  const addTestCase = () => {
-    setTestCases((prev) => [
-      ...prev,
-      { input_data: '', expected_output: '', is_sample: false, weight: 1 },
-    ]);
-  };
-
-  const removeTestCase = (index: number) => {
-    setTestCases((prev) => prev.filter((_, idx) => idx !== index));
-  };
-
-  const updateTestCase = (
-    index: number,
-    patch: Partial<TestCaseInput>
-  ) => {
-    setTestCases((prev) =>
-      prev.map((tc, idx) => (idx === index ? { ...tc, ...patch } : tc))
-    );
-  };
-
   const handleSubmit = async (publish: boolean, continueToTests = false) => {
-    setError(null);
-    if (!title.trim() || !problemStatement.trim()) {
-      setError('Title and problem statement are required.');
+    const problem = validateQuestionFields(fields);
+    if (problem) {
+      setError(problem);
       return;
     }
-    for (let i = 0; i < testCases.length; i++) {
-      if (!testCases[i].expected_output.trim()) {
-        setError(`Test case ${i + 1} expected output is required.`);
-        return;
-      }
-    }
 
+    setError(null);
     setIsSaving(true);
     try {
       const payload = {
-        title: title.trim(),
-        problem_statement: problemStatement.trim(),
-        input_format: inputFormat.trim() || null,
-        output_format: outputFormat.trim() || null,
-        constraints_text: constraintsText.trim() || null,
+        ...toQuestionRequest(fields),
         points: Number(points) || 0,
         sequence_number: Number(sequenceNumber) || 1,
         is_published: publish,
-        test_cases: testCases.map((tc, idx) => ({
-          input_data: tc.input_data,
-          expected_output: tc.expected_output,
-          is_sample: tc.is_sample,
-          sequence_number: idx + 1,
-          weight: tc.weight,
-        })),
       };
 
       let savedId = questionId;
@@ -492,205 +438,36 @@ export const TeacherQuestionFormPage: React.FC<{
           }}
           className="form-stack"
         >
-          <div className="field">
-            <label htmlFor="q-title">Title</label>
-            <input
-              id="q-title"
-              type="text"
-              required
-              maxLength={200}
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. Find the largest element"
-              disabled={isSaving}
-            />
-          </div>
-
-          <div className="field">
-            <label htmlFor="q-statement">Problem statement</label>
-            <textarea
-              id="q-statement"
-              rows={5}
-              required
-              maxLength={20000}
-              value={problemStatement}
-              onChange={(e) => setProblemStatement(e.target.value)}
-              placeholder="Describe the problem clearly..."
-              disabled={isSaving}
-            />
-          </div>
-
-          <div className="field">
-            <label htmlFor="q-input-format">Input format (optional)</label>
-            <textarea
-              id="q-input-format"
-              rows={2}
-              maxLength={5000}
-              value={inputFormat}
-              onChange={(e) => setInputFormat(e.target.value)}
-              disabled={isSaving}
-            />
-          </div>
-
-          <div className="field">
-            <label htmlFor="q-output-format">Output format (optional)</label>
-            <textarea
-              id="q-output-format"
-              rows={2}
-              maxLength={5000}
-              value={outputFormat}
-              onChange={(e) => setOutputFormat(e.target.value)}
-              disabled={isSaving}
-            />
-          </div>
-
-          <div className="field">
-            <label htmlFor="q-constraints">
-              Constraints (needed to generate test cases)
-            </label>
-            <textarea
-              id="q-constraints"
-              rows={2}
-              maxLength={5000}
-              value={constraintsText}
-              onChange={(e) => setConstraintsText(e.target.value)}
-              disabled={isSaving}
-            />
-            <p className="muted-text">
-              If each input must have only one answer, add: Exactly one valid answer exists. If
-              several answers are correct, add a checker on the Test Cases page instead.
-            </p>
-          </div>
-
-          <div className="form-row-2">
-            <div className="field">
-              <label htmlFor="q-points">Points</label>
-              <input
-                id="q-points"
-                type="number"
-                min={0}
-                max={1000}
-                value={points}
-                onChange={(e) => setPoints(Number(e.target.value))}
-                disabled={isSaving}
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor="q-order">Question order</label>
-              <input
-                id="q-order"
-                type="number"
-                min={1}
-                max={500}
-                required
-                value={sequenceNumber}
-                onChange={(e) => setSequenceNumber(Number(e.target.value))}
-                disabled={isSaving}
-              />
-            </div>
-          </div>
-
-          <div className="subsection">
-            <div className="subsection-header-row">
-              <h2 className="subsection-title">SAMPLES AND MANUAL TEST CASES</h2>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={addTestCase}
-                disabled={isSaving}
-              >
-                + Add
-              </button>
-            </div>
-
-            {testCases.length === 0 ? (
-              <p className="muted-text">No test cases added.</p>
-            ) : (
-              <div className="test-case-list">
-                {testCases.map((tc, index) => (
-                  <div key={index} className="test-case-card">
-                    <div className="test-case-card-header">
-                      <span className="test-case-label">
-                        Test case {index + 1} &middot;{' '}
-                        {tc.is_sample ? 'Sample' : 'Hidden'}
-                      </span>
-                      <button
-                        type="button"
-                        className="btn btn-danger-outline btn-sm"
-                        onClick={() => removeTestCase(index)}
-                        disabled={isSaving}
-                      >
-                        Remove
-                      </button>
-                    </div>
-
-                    <div className="form-row-2">
-                      <div className="field">
-                        <label htmlFor={`tc-in-${index}`}>Input</label>
-                        <textarea
-                          id={`tc-in-${index}`}
-                          rows={3}
-                          value={tc.input_data}
-                          onChange={(e) =>
-                            updateTestCase(index, { input_data: e.target.value })
-                          }
-                          disabled={isSaving}
-                        />
-                      </div>
-                      <div className="field">
-                        <label htmlFor={`tc-out-${index}`}>Expected output</label>
-                        <textarea
-                          id={`tc-out-${index}`}
-                          rows={3}
-                          required
-                          value={tc.expected_output}
-                          onChange={(e) =>
-                            updateTestCase(index, {
-                              expected_output: e.target.value,
-                            })
-                          }
-                          disabled={isSaving}
-                        />
-                      </div>
-                    </div>
-
-                    <label className="checkbox-label">
-                      <input
-                        type="checkbox"
-                        checked={!tc.is_sample}
-                        onChange={(e) =>
-                          updateTestCase(index, { is_sample: !e.target.checked })
-                        }
-                        disabled={isSaving}
-                      />
-                      <span>Hidden test case (kept private from students)</span>
-                    </label>
-                    <div className="test-weight">
-                      <label htmlFor={`tc-weight-${index}`}>Weight</label>
-                      <input
-                        id={`tc-weight-${index}`}
-                        type="number"
-                        min={0}
-                        max={100}
-                        step={1}
-                        value={tc.weight}
-                        onChange={(e) =>
-                          updateTestCase(index, {
-                            weight: Math.min(
-                              100,
-                              Math.max(0, Math.trunc(Number(e.target.value)) || 0)
-                            ),
-                          })
-                        }
-                        disabled={isSaving}
-                      />
-                    </div>
-                  </div>
-                ))}
+          <QuestionFields value={fields} disabled={isSaving} onChange={setFields}>
+            <div className="form-row-2">
+              <div className="field">
+                <label htmlFor="q-points">Points</label>
+                <input
+                  id="q-points"
+                  type="number"
+                  min={0}
+                  max={1000}
+                  value={points}
+                  onChange={(e) => setPoints(Number(e.target.value))}
+                  disabled={isSaving}
+                />
               </div>
-            )}
-          </div>
+
+              <div className="field">
+                <label htmlFor="q-order">Question order</label>
+                <input
+                  id="q-order"
+                  type="number"
+                  min={1}
+                  max={500}
+                  required
+                  value={sequenceNumber}
+                  onChange={(e) => setSequenceNumber(Number(e.target.value))}
+                  disabled={isSaving}
+                />
+              </div>
+            </div>
+          </QuestionFields>
 
           <div className="form-actions-between">
             <button

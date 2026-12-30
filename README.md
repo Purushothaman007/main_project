@@ -141,8 +141,9 @@ Teachers create a CAT in the lab's **CAT** tab, with the same questions and test
   One more switch than the list submits the CAT.
 - **Submitting:** code is saved while the student writes. When the CAT ends, the last saved code of each question
   is submitted.
-- **Final marks:** in **Students & Final Marks** the teacher chooses the full score, the reduced score or another
-  mark, can ignore unfair switches, and then releases the marks. Students see no scores before that.
+- **Final marks:** in **Result** the teacher chooses once for all students whether the full score or the score
+  after the reductions counts (at first the reduced one). The teacher can edit the mark of a single student, ignore
+  unfair switches, and then release the marks. Students see no scores before that.
 - **Limits:** a web page cannot fully block Alt+Tab, a second device or a changed browser. Keep an invigilator in
   the room.
 
@@ -158,6 +159,19 @@ the region closest to the backend (Mumbai, `ap-south-1`, for India).
 ## Question Bank & Test Case Generation
 
 Teachers can reuse questions across weeks and generate hidden test cases from their own solution.
+
+### Question Bank page
+
+**Question Bank** in the teacher menu lists the questions the signed-in teacher made, whether or
+not they are in a week. There the teacher can search, create, edit, copy and delete them, prepare
+their source code and test cases, and add them to a week or CAT.
+
+- An edit in the bank also reaches the weeks of the teacher that use the same version. A week in
+  which the question was edited separately keeps its own version, and so do the labs of other
+  teachers. The edit page names these weeks.
+- If the question is published, answered or shared, an edit makes a new version. Earlier
+  submissions keep the version they were answered with.
+- A question can be deleted only when no week or CAT uses it.
 
 ### Setup
 
@@ -322,7 +336,7 @@ student joined. They use the existing tables; there is no migration for them.
 
 | Endpoint | Used by |
 |---|---|
-| `GET /api/teacher/dashboard?utc_offset=330` | Teacher dashboard |
+| `GET /api/teacher/dashboard` | Teacher dashboard |
 | `GET /api/teacher/weeks` | Teacher dashboard, Assignments, CATs |
 | `GET /api/teacher/students` | Students: completed work and marks, one row per student and lab |
 | `GET /api/teacher/labs/{lab_id}/students/{student_id}` | One student: every assignment and CAT |

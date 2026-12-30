@@ -1,7 +1,7 @@
 """Question bank search and reuse, teacher solutions, and generated test cases."""
 from docker.errors import DockerException
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -34,22 +34,52 @@ from app.schemas.test_generation import (
 from app.schemas.weekly_lab import TeacherQuestionSummary
 from app.services import answer_checker, grading_service, question_service
 from app.services import test_generation_service as testgen
+from app.services.question_service import BankEntry, Place
 from app.services.sandbox_session import CompilationError, SandboxSession
 
 router = APIRouter(prefix="/api/teacher", tags=["Teacher"])
 
 QUESTION_PATH = "/labs/{lab_id}/weeks/{week_id}/questions/{question_id}"
+BANK_PATH = "/question-bank/{question_id}"
 CONFLICT_DETAIL = "This question was just changed by someone else. Reload the page and try again."
 
 
+def _question_route(method: str, path: str, **options):
+    """Register an endpoint for a question in a week and for a question in the bank."""
+
+    def register(endpoint):
+        for prefix in (QUESTION_PATH, BANK_PATH):
+            router.add_api_route(
+                prefix + path,
+                endpoint,
+                methods=[method],
+                response_model=GenerationStateResponse,
+                **options,
+            )
+        return endpoint
+
+    return register
+
+
 def _get_slot(
-    lab_id: int,
-    week_id: int,
     question_id: int,
+    # Only in the path of a question in a week.
+    lab_id: int | None = None,
+    week_id: int | None = None,
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
-) -> LabQuestion:
+) -> Place:
+    if lab_id is None or week_id is None:
+        return question_service.get_bank_entry(db, question_id, current_teacher.id)
     return _get_accessible_question(db, lab_id, week_id, question_id, current_teacher.id)[2]
+
+
+def _reload(db: Session, slot: Place, teacher_id: int) -> Place:
+    """Read the place again after code ran, because someone may have changed it meanwhile."""
+    if isinstance(slot, BankEntry):
+        return question_service.get_bank_entry(db, slot.family_id, teacher_id)
+    db.refresh(slot)
+    return slot
 
 
 def _commit(db: Session, detail: str = CONFLICT_DETAIL) -> None:
@@ -60,11 +90,14 @@ def _commit(db: Session, detail: str = CONFLICT_DETAIL) -> None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail) from exc
 
 
-def _submitted(slot: LabQuestion) -> tuple:
-    return CodeSubmission.question_id == slot.id, CodeSubmission.status != "draft"
+def _submitted(slot: Place) -> tuple:
+    return (
+        CodeSubmission.question_id.in_(question_service.get_slot_ids(slot)),
+        CodeSubmission.status != "draft",
+    )
 
 
-def _state(db: Session, slot: LabQuestion) -> GenerationStateResponse:
+def _state(db: Session, slot: Place) -> GenerationStateResponse:
     question = question_service.get_question(db, slot)
     solution = question_service.get_solution(db, question.id)
     test_cases = question_service.get_test_cases(db, question.id)
@@ -86,7 +119,7 @@ def _state(db: Session, slot: LabQuestion) -> GenerationStateResponse:
         question_version=question.version,
         is_published=slot.is_published,
         sample_count=sum(tc.is_sample and tc.source == "teacher" for tc in test_cases),
-        points=slot.points,
+        points=None if isinstance(slot, BankEntry) else slot.points,
         submission_count=db.execute(
             select(func.count()).where(*_submitted(slot))
         ).scalar_one(),
@@ -113,7 +146,7 @@ def _drop_replaced_tests(db: Session, question_id: int, keep_job_id: int | None 
 
 
 def _editable_test(
-    db: Session, slot: LabQuestion, test_id: int, teacher_id: int
+    db: Session, slot: Place, test_id: int, teacher_id: int
 ) -> QuestionTestCase:
     """Find a generated test, moving to a new version first if other weeks share it."""
 
@@ -147,18 +180,9 @@ def search_question_bank(
     current_teacher: User = Depends(require_teacher),
 ):
     """Latest version of each question the teacher may reuse, newest first."""
-    visible = question_service.visible_questions_filter(current_teacher.id)
-    family = func.coalesce(Question.root_question_id, Question.id)
-    latest = (
-        select(family.label("family_id"), func.max(Question.version).label("version"))
-        .where(visible)
-        .group_by(family)
-        .subquery()
-    )
     stmt = (
-        select(Question, User.name, QuestionSolution.id)
+        question_service.select_latest(current_teacher.id, User.name, QuestionSolution.id)
         .outerjoin(QuestionSolution, QuestionSolution.question_id == Question.id)
-        .join(latest, and_(latest.c.family_id == family, latest.c.version == Question.version))
         .outerjoin(User, User.id == Question.author_id)
         .order_by(Question.id.desc())
         .limit(limit)
@@ -228,15 +252,15 @@ def attach_existing_questions(
 
 # --- Solution and generation ---
 
-@router.get(QUESTION_PATH + "/generation", response_model=GenerationStateResponse)
-def get_generation_state(slot: LabQuestion = Depends(_get_slot), db: Session = Depends(get_db)):
+@_question_route("GET", "/generation")
+def get_generation_state(slot: Place = Depends(_get_slot), db: Session = Depends(get_db)):
     return _state(db, slot)
 
 
-@router.put(QUESTION_PATH + "/solution", response_model=GenerationStateResponse)
+@_question_route("PUT", "/solution")
 def save_question_solution(
     payload: SolutionRequest,
-    slot: LabQuestion = Depends(_get_slot),
+    slot: Place = Depends(_get_slot),
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
@@ -247,13 +271,9 @@ def save_question_solution(
     return _state(db, slot)
 
 
-@router.post(
-    QUESTION_PATH + "/generate-tests",
-    response_model=GenerationStateResponse,
-    status_code=status.HTTP_202_ACCEPTED,
-)
+@_question_route("POST", "/generate-tests", status_code=status.HTTP_202_ACCEPTED)
 def start_test_generation(
-    slot: LabQuestion = Depends(_get_slot),
+    slot: Place = Depends(_get_slot),
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
@@ -288,11 +308,11 @@ def start_test_generation(
 
 # --- Review ---
 
-@router.put(QUESTION_PATH + "/generated-tests/{test_id}", response_model=GenerationStateResponse)
+@_question_route("PUT", "/generated-tests/{test_id}")
 def edit_generated_test(
     test_id: int,
     payload: EditGeneratedTestRequest,
-    slot: LabQuestion = Depends(_get_slot),
+    slot: Place = Depends(_get_slot),
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
@@ -350,7 +370,7 @@ def edit_generated_test(
             status.HTTP_503_SERVICE_UNAVAILABLE,
         ) from exc
 
-    db.refresh(slot)
+    slot = _reload(db, slot, current_teacher.id)
     latest = question_service.get_solution(db, slot.question_id)
     if (
         slot.question_id != question_id
@@ -367,12 +387,10 @@ def edit_generated_test(
     return _state(db, slot)
 
 
-@router.delete(
-    QUESTION_PATH + "/generated-tests/{test_id}", response_model=GenerationStateResponse
-)
+@_question_route("DELETE", "/generated-tests/{test_id}")
 def delete_generated_test(
     test_id: int,
-    slot: LabQuestion = Depends(_get_slot),
+    slot: Place = Depends(_get_slot),
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
@@ -385,9 +403,9 @@ def delete_generated_test(
     return _state(db, slot)
 
 
-@router.delete(QUESTION_PATH + "/generated-tests", response_model=GenerationStateResponse)
+@_question_route("DELETE", "/generated-tests")
 def delete_all_generated_tests(
-    slot: LabQuestion = Depends(_get_slot),
+    slot: Place = Depends(_get_slot),
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
@@ -404,12 +422,10 @@ def delete_all_generated_tests(
     return _state(db, slot)
 
 
-@router.post(
-    QUESTION_PATH + "/generated-tests/{test_id}/approve", response_model=GenerationStateResponse
-)
+@_question_route("POST", "/generated-tests/{test_id}/approve")
 def approve_generated_test(
     test_id: int,
-    slot: LabQuestion = Depends(_get_slot),
+    slot: Place = Depends(_get_slot),
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
@@ -426,9 +442,9 @@ def approve_generated_test(
     return _state(db, slot)
 
 
-@router.post(QUESTION_PATH + "/generated-tests/approve", response_model=GenerationStateResponse)
+@_question_route("POST", "/generated-tests/approve")
 def approve_generated_tests(
-    slot: LabQuestion = Depends(_get_slot),
+    slot: Place = Depends(_get_slot),
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
@@ -463,10 +479,10 @@ def approve_generated_tests(
 
 # --- Samples, weights and scoring ---
 
-@router.put(QUESTION_PATH + "/checker", response_model=GenerationStateResponse)
+@_question_route("PUT", "/checker")
 def save_answer_checker(
     payload: CheckerRequest,
-    slot: LabQuestion = Depends(_get_slot),
+    slot: Place = Depends(_get_slot),
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
@@ -497,7 +513,7 @@ def save_answer_checker(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="The code sandbox is not available. Check that Docker is running.",
         ) from exc
-    db.refresh(slot)
+    slot = _reload(db, slot, current_teacher.id)
     if slot.question_id != question_id:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=CONFLICT_DETAIL)
     question_service.save_checker(db, slot, payload.source_code, current_teacher.id)
@@ -505,9 +521,9 @@ def save_answer_checker(
     return _state(db, slot)
 
 
-@router.delete(QUESTION_PATH + "/checker", response_model=GenerationStateResponse)
+@_question_route("DELETE", "/checker")
 def delete_answer_checker(
-    slot: LabQuestion = Depends(_get_slot),
+    slot: Place = Depends(_get_slot),
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
@@ -517,10 +533,10 @@ def delete_answer_checker(
     return _state(db, slot)
 
 
-@router.patch(QUESTION_PATH + "/test-cases", response_model=GenerationStateResponse)
+@_question_route("PATCH", "/test-cases")
 def change_test_settings(
     payload: TestSettingsRequest,
-    slot: LabQuestion = Depends(_get_slot),
+    slot: Place = Depends(_get_slot),
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):

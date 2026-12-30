@@ -60,7 +60,7 @@ def test_only_the_right_role_sees_each_overview(env, week):  # noqa: F811
 
 def test_overviews_work_without_any_data(env):  # noqa: F811
     data = _teacher(env, "dashboard")
-    assert data["student_count"] == data["evaluation"]["total"] == 0
+    assert data["student_count"] == 0
     for name in ("recent_submissions", "recent_joins", "tests_to_review"):
         assert data[name] == []
     for path in TEACHER_LISTS:
@@ -74,7 +74,8 @@ def test_teachers_see_only_their_own_and_shared_labs(env, week):  # noqa: F811
     _add_material(env, week.id)
     detail = f"labs/{week.lab_id}/students/{env.ids['asha']}"
 
-    assert _teacher(env, "dashboard", who="outsider")["evaluation"]["total"] == 0
+    nothing = _teacher(env, "dashboard", who="outsider")
+    assert nothing["student_count"] == 0 and nothing["recent_submissions"] == []
     for path in TEACHER_LISTS:
         assert _teacher(env, path, who="outsider") == []
         assert _teacher(env, path)
@@ -92,7 +93,7 @@ def test_teachers_see_only_their_own_and_shared_labs(env, week):  # noqa: F811
         json={"teacher_id": env.ids["outsider"]},
     )
     shared = _teacher(env, "dashboard", who="outsider")
-    assert (shared["student_count"], shared["evaluation"]["total"]) == (3, 1)
+    assert (shared["student_count"], len(shared["recent_submissions"])) == (3, 1)
     for path in TEACHER_LISTS:
         assert _teacher(env, path, who="outsider") == _teacher(env, path)
     assert _teacher(env, detail, who="outsider")["completed_count"] == 0
@@ -113,9 +114,8 @@ def test_teacher_dashboard_counts_real_rows(env, week):  # noqa: F811
 
     data = _teacher(env, "dashboard")
     assert data["student_count"] == 3
-    evaluation = data["evaluation"]
-    assert (evaluation["total"], evaluation["done"], evaluation["failed"]) == (2, 1, 1)
-    assert evaluation["daily"][-1]["count"] == 2 and evaluation["average_percent"] == 80
+    # The page takes the number of failed submissions from the weeks.
+    assert [w["failed_count"] for w in _teacher(env, "weeks")] == [1]
     first = data["recent_submissions"][0]
     assert (first["id"], first["student_name"], first["scoring"]) == (latest, "Bala", "failed")
     assert (first["lab_id"], first["week_id"], first["question_id"]) == (week.lab_id, week.id, two)
@@ -271,7 +271,7 @@ def test_cat_results_follow_the_release(cat):  # noqa: F811
     assert _teacher(env, "submissions")[0]["score"] == 30
 
     cat.teacher("POST", "/stop")
-    cat.teacher("PUT", "/marks", student_ids=[env.ids["asha"]], choice="score")
+    cat.teacher("PUT", "/final-choice", choice="score")
     assert _student(env, "cats")[0]["result"] is None
     row = _progress(env, "asha")
     assert (row["cat_mark"], row["cat_max"]) == (30, 40)

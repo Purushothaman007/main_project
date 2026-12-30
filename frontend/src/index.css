@@ -306,21 +306,12 @@ body {
   border: none;
 }
 
-.portal-brand:not(:disabled),
-.user-identity-button {
+.portal-brand:not(:disabled) {
   cursor: pointer;
 }
 
-.portal-brand:not(:disabled):hover .brand-title,
-.user-identity-button:hover .user-name {
+.portal-brand:not(:disabled):hover .brand-title {
   color: var(--accent);
-}
-
-.user-identity-button {
-  padding: 0;
-  font: inherit;
-  background: none;
-  border: none;
 }
 
 /* The sidebar is on the left of the page, and above it on narrow screens. */
@@ -338,10 +329,6 @@ body {
   padding: 20px 12px;
   background-color: var(--bg-surface);
   border-right: 1px solid var(--border);
-}
-
-.portal-sidebar > .btn {
-  margin-bottom: 12px;
 }
 
 .sidebar-link {
@@ -433,10 +420,6 @@ body {
     border-bottom: 1px solid var(--border);
   }
 
-  .portal-sidebar > .btn {
-    margin-bottom: 0;
-  }
-
   .portal-sidebar .sidebar-link {
     width: auto;
   }
@@ -460,24 +443,6 @@ body {
   display: flex;
   align-items: center;
   gap: 16px;
-}
-
-.user-identity {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  text-align: right;
-}
-
-.user-name {
-  font-size: 0.875rem;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
-.user-meta {
-  font-size: 0.75rem;
-  color: var(--text-muted);
 }
 
 .role-label {
@@ -1001,11 +966,6 @@ body {
   .portal-section {
     padding: 20px;
   }
-
-  .user-identity {
-    align-items: flex-start;
-    text-align: left;
-  }
 }
 
 /* Weekly Coding Lab additions */
@@ -1257,6 +1217,32 @@ body {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+}
+
+/* Question Bank */
+.bank-title {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+.bank-note {
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.bank-use {
+  font-size: inherit;
+}
+
+.bank-reach {
+  margin-bottom: 20px;
+}
+
+/* A button with only an icon. */
+.btn-square {
+  align-self: stretch;
+  padding-inline: 8px;
 }
 
 @media (max-width: 600px) {
@@ -3333,11 +3319,26 @@ body {
   color: var(--text-muted);
 }
 
-.score-cell {
+.score-cell,
+.mark-actions {
   display: flex;
   align-items: center;
   gap: 10px;
   white-space: nowrap;
+}
+
+/* The choice that counts for all students of a CAT. */
+.final-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 16px;
+  font-size: 0.875rem;
+}
+
+.final-choice label {
+  font-weight: 600;
 }
 
 .submission-page {
@@ -3637,9 +3638,18 @@ body {
     z-index: 20;
     overflow-x: auto;
     scrollbar-width: none;
+    /* A shadow at an edge shows that there are more links. At the end of the row, the
+       first two layers scroll over the shadows and hide them. */
+    background:
+      linear-gradient(to right, var(--bg-surface) 50%, transparent) left / 40px 100% local,
+      linear-gradient(to left, var(--bg-surface) 50%, transparent) right / 40px 100% local,
+      linear-gradient(to right, var(--border-strong), transparent) left / 14px 100% scroll,
+      linear-gradient(to left, var(--border-strong), transparent) right / 14px 100% scroll,
+      var(--bg-surface);
+    background-repeat: no-repeat;
   }
 
-  .portal-sidebar > * {
+  .portal-sidebar .sidebar-link {
     flex: none;
   }
 
@@ -3658,15 +3668,15 @@ body {
   }
 }
 
-/* Four links fit on a phone when the icon is above the text. */
+/* With the icon above the text, the links of teachers and students fit on a phone. */
 @media (max-width: 600px) {
-  .portal-sidebar:has(.sidebar-account) {
+  .portal-sidebar {
     gap: 0;
     padding: 6px 8px;
   }
 
-  .portal-sidebar:has(.sidebar-account) .sidebar-link {
-    flex: 1 1 0;
+  .portal-sidebar .sidebar-link {
+    flex: 1 0 auto;
     flex-direction: column;
     gap: 4px;
     padding: 7px 4px;
@@ -3712,7 +3722,7 @@ body {
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
-/* Eight numbers on the pages of teachers and students. */
+/* Four or eight numbers on the pages of teachers and students. */
 .dashboard-stats-4 {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }

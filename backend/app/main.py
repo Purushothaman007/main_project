@@ -13,6 +13,7 @@ from app.api.admin import router as admin_router
 from app.api.admin_monitoring import router as admin_monitoring_router
 from app.api.teacher import router as teacher_router
 from app.api.teacher_weekly import router as teacher_weekly_router
+from app.api.teacher_question_bank import router as teacher_question_bank_router
 from app.api.teacher_test_generation import router as teacher_test_generation_router
 from app.api.teacher_scores import router as teacher_scores_router
 from app.api.teacher_dashboard import router as teacher_dashboard_router
@@ -31,12 +32,14 @@ async def lifespan(app: FastAPI):
     """
     Application lifespan handler.
 
-    Startup:  initialise the warm container pool (one pool per language image).
+    Startup:  remove containers left behind by a backend that was killed, then
+              initialise the warm container pool (one pool per language image).
               If Docker is unavailable the pool is silently skipped — the
               execution service falls back to on-demand containers automatically.
 
     Shutdown: drain and remove all idle containers so nothing leaks.
     """
+    from app.services.container_owner import remove_leftover_containers
     from app.services.container_pool import pool_registry
     from app.services.docker_service import docker_service
     from app.models.language_config import LANGUAGE_CONFIGS
@@ -44,6 +47,7 @@ async def lifespan(app: FastAPI):
 
     try:
         client = docker_service.client
+        remove_leftover_containers(client)
         pool_registry.initialize(client=client, language_configs=LANGUAGE_CONFIGS)
     except DockerException as e:
         # Docker not running at startup — pool stays empty, on-demand fallback used
@@ -98,6 +102,7 @@ app.include_router(admin_router)
 app.include_router(admin_monitoring_router)
 app.include_router(teacher_router)
 app.include_router(teacher_weekly_router)
+app.include_router(teacher_question_bank_router)
 app.include_router(teacher_test_generation_router)
 app.include_router(teacher_scores_router)
 app.include_router(teacher_dashboard_router)

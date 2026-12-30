@@ -61,7 +61,8 @@ export interface CatSwitch {
   ignored: boolean;
 }
 
-export type MarkChoice = 'score' | 'reduced' | 'custom';
+/** The full score, or the score after the reductions. */
+export type FinalChoice = 'score' | 'reduced';
 
 export interface CatStudent {
   student_id: number;
@@ -80,8 +81,9 @@ export interface CatStudent {
   reduction_percent: number;
   score: number | null;
   reduced_score: number | null;
-  choice: MarkChoice | null;
   final_mark: number | null;
+  /** The teacher entered the final mark of this student. */
+  is_edited: boolean;
 }
 
 export interface CatOverview {
@@ -89,5 +91,7 @@ export interface CatOverview {
   state: CatState;
   max_total: number;
   pending_count: number;
+  /** The final mark of every student whose mark is not edited. */
+  final_choice: FinalChoice;
   students: CatStudent[];
 }

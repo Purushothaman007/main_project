@@ -130,8 +130,8 @@ const TestCard: React.FC<{
   label: string;
   disabled: boolean;
   weight: number;
-  /** Marks for passing this test, or null when it does not count. */
-  marks: number | null;
+  /** What passing this test is worth, for example "4 marks". */
+  worth: string;
   onWeight: (test: QuestionTest, weight: number) => void;
   onSample: (test: QuestionTest, isSample: boolean) => void;
   onSave: (test: QuestionTest, input: string) => Promise<boolean>;
@@ -142,7 +142,7 @@ const TestCard: React.FC<{
   label,
   disabled,
   weight,
-  marks,
+  worth,
   onWeight,
   onSample,
   onSave,
@@ -252,9 +252,7 @@ const TestCard: React.FC<{
               )
             }
           />
-          <span className="muted-text">
-            {marks === null ? 'Not counted' : `${formatMarks(marks)} marks`}
-          </span>
+          <span className="muted-text">{worth}</span>
         </div>
       </div>
       {draft !== null && (
@@ -368,11 +366,15 @@ const AnswerCheckerSection: React.FC<{
 };
 
 export const TeacherTestGenerationPage: React.FC<{
-  labId: number;
-  weekId: number;
-  questionId: number;
+  /** From weekQuestionPath or bankQuestionPath. */
+  apiPath: string;
+  detailsPath: string;
+  backPath: string;
+  backLabel: string;
   onNavigate: (path: string) => void;
-}> = ({ labId, weekId, questionId, onNavigate }) => {
+  /** Shown above the source code. */
+  children?: React.ReactNode;
+}> = ({ apiPath, detailsPath, backPath, backLabel, onNavigate, children }) => {
   const [state, setState] = useState<GenerationState | null>(null);
   const [language, setLanguage] = useState<SupportedLanguage>('python');
   const [sourceCode, setSourceCode] = useState('');
@@ -383,13 +385,11 @@ export const TeacherTestGenerationPage: React.FC<{
   const [weightEdits, setWeightEdits] = useState<Record<number, number>>({});
   const [notice, setNotice] = useState<string | null>(null);
 
-  const weekPath = `/teacher/labs/${labId}/weeks/${weekId}`;
-  const detailsPath = `${weekPath}/questions/${questionId}/edit`;
   const isGenerating = isJobActive(state);
 
   useEffect(() => {
     let cancelled = false;
-    getGenerationStateApi(labId, weekId, questionId)
+    getGenerationStateApi(apiPath)
       .then((data) => {
         if (cancelled) return;
         setState(data);
@@ -404,7 +404,7 @@ export const TeacherTestGenerationPage: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [labId, weekId, questionId]);
+  }, [apiPath]);
 
   useEffect(() => {
     if (!isGenerating) return;
@@ -412,7 +412,7 @@ export const TeacherTestGenerationPage: React.FC<{
     let timer = 0;
     const poll = async () => {
       try {
-        const data = await getGenerationStateApi(labId, weekId, questionId);
+        const data = await getGenerationStateApi(apiPath);
         if (cancelled) return;
         setPollError(false);
         setState(data);
@@ -427,7 +427,7 @@ export const TeacherTestGenerationPage: React.FC<{
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [isGenerating, labId, weekId, questionId]);
+  }, [isGenerating, apiPath]);
 
   /** Runs one server action and shows its result. Returns false if it failed. */
   const runAction = useCallback(
@@ -451,7 +451,7 @@ export const TeacherTestGenerationPage: React.FC<{
   if (!state) {
     return (
       <section className="portal-section">
-        <BackLink onClick={() => onNavigate(`${weekPath}/questions`)}>All questions</BackLink>
+        <BackLink onClick={() => onNavigate(backPath)}>{backLabel}</BackLink>
         {error ? (
           <div className="alert alert-error" role="alert">
             {error}
@@ -483,10 +483,15 @@ export const TeacherTestGenerationPage: React.FC<{
   const weightOf = (test: QuestionTest): number => weightEdits[test.id] ?? test.weight;
   const scoringTests = getScoringTests(allTests);
   const totalWeight = scoringTests.reduce((sum, t) => sum + weightOf(t), 0);
-  const marksOf = (test: QuestionTest): number | null =>
-    scoringTests.includes(test) && totalWeight > 0
-      ? (weightOf(test) / totalWeight) * state.points
-      : null;
+  // In the question bank the points are not known yet, so tests show their share in percent.
+  const points = state.points;
+  const worthOf = (test: QuestionTest): string => {
+    if (!scoringTests.includes(test) || totalWeight === 0) return 'Not counted';
+    const share = weightOf(test) / totalWeight;
+    return points === null
+      ? `${formatMarks(share * 100)}% of the marks`
+      : `${formatMarks(share * points)} marks`;
+  };
   const changedWeights = allTests.filter((t) => weightOf(t) !== t.weight);
 
   const saveWeights = async (): Promise<boolean> => {
@@ -494,9 +499,7 @@ export const TeacherTestGenerationPage: React.FC<{
     const saved = await runAction(
       () =>
         changeTestSettingsApi(
-          labId,
-          weekId,
-          questionId,
+          apiPath,
           changedWeights.map((t) => ({ id: t.id, weight: weightOf(t) }))
         ),
       'Could not save the weights.'
@@ -524,7 +527,7 @@ export const TeacherTestGenerationPage: React.FC<{
     showSample(isSample); // Show the tick at once; undo it if saving fails.
     void runAction(
       () =>
-        changeTestSettingsApi(labId, weekId, questionId, [
+        changeTestSettingsApi(apiPath, [
           {
             id: test.id,
             is_sample: isSample,
@@ -541,7 +544,7 @@ export const TeacherTestGenerationPage: React.FC<{
   const handleRegrade = async () => {
     if (!(await saveWeights())) return;
     const started = await runAction(
-      () => regradeSubmissionsApi(labId, weekId, questionId),
+      () => regradeSubmissionsApi(apiPath),
       'Could not score the submissions again.'
     );
     if (started) setNotice('Scoring started. Results appear on the submissions page.');
@@ -554,7 +557,7 @@ export const TeacherTestGenerationPage: React.FC<{
       label={label}
       disabled={isLocked}
       weight={weightOf(test)}
-      marks={marksOf(test)}
+      worth={worthOf(test)}
       onWeight={(t, weight) => setWeightEdits((prev) => ({ ...prev, [t.id]: weight }))}
       onSample={handleSample}
       onSave={handleSaveTest}
@@ -566,7 +569,7 @@ export const TeacherTestGenerationPage: React.FC<{
   const saveCode = () =>
     runAction(
       () =>
-        saveQuestionSolutionApi(labId, weekId, questionId, {
+        saveQuestionSolutionApi(apiPath, {
           language,
           source_code: sourceCode,
         }),
@@ -585,14 +588,14 @@ export const TeacherTestGenerationPage: React.FC<{
     if (!(await saveWeights())) return;
     if (!isCodeSaved && !(await saveCode())) return;
     await runAction(
-      () => startTestGenerationApi(labId, weekId, questionId),
+      () => startTestGenerationApi(apiPath),
       'Could not start generating test cases.'
     );
   };
 
   const handleSaveTest = async (test: QuestionTest, input: string): Promise<boolean> => {
     const save = (ignoreConstraints: boolean) =>
-      updateGeneratedTestApi(labId, weekId, questionId, test.id, input, ignoreConstraints);
+      updateGeneratedTestApi(apiPath, test.id, input, ignoreConstraints);
     if (changedWeights.length > 0) {
       setError('Save or undo your weight changes before you edit a test case.');
       return false;
@@ -629,7 +632,7 @@ export const TeacherTestGenerationPage: React.FC<{
       return;
     }
     void runAction(
-      () => approveGeneratedTestApi(labId, weekId, questionId, test.id),
+      () => approveGeneratedTestApi(apiPath, test.id),
       'Could not approve the test case.'
     );
   };
@@ -648,7 +651,7 @@ export const TeacherTestGenerationPage: React.FC<{
     });
     if (!isConfirmed) return;
     const deleted = await runAction(
-      () => deleteAllGeneratedTestsApi(labId, weekId, questionId),
+      () => deleteAllGeneratedTestsApi(apiPath),
       'Could not delete the test cases.'
     );
     if (deleted) setWeightEdits({});
@@ -667,7 +670,7 @@ export const TeacherTestGenerationPage: React.FC<{
     });
     if (!isConfirmed) return;
     await runAction(
-      () => deleteGeneratedTestApi(labId, weekId, questionId, test.id),
+      () => deleteGeneratedTestApi(apiPath, test.id),
       'Could not delete the test case.'
     );
   };
@@ -676,7 +679,7 @@ export const TeacherTestGenerationPage: React.FC<{
 
   return (
     <section className="portal-section">
-      <BackLink onClick={() => onNavigate(`${weekPath}/questions`)}>All questions</BackLink>
+      <BackLink onClick={() => onNavigate(backPath)}>{backLabel}</BackLink>
 
       <div className="section-header">
         <p className="eyebrow-text">
@@ -693,6 +696,8 @@ export const TeacherTestGenerationPage: React.FC<{
             {error}
           </div>
         )}
+
+        {children}
 
         <div className="subsection">
           <div className="subsection-header-row">
@@ -775,14 +780,14 @@ export const TeacherTestGenerationPage: React.FC<{
           onSave={async (code) =>
             (await saveWeights()) &&
             runAction(
-              () => saveAnswerCheckerApi(labId, weekId, questionId, code),
+              () => saveAnswerCheckerApi(apiPath, code),
               'Could not save the checker.'
             )
           }
           onRemove={async () =>
             (await saveWeights()) &&
             runAction(
-              () => deleteAnswerCheckerApi(labId, weekId, questionId),
+              () => deleteAnswerCheckerApi(apiPath),
               'Could not remove the checker.'
             )
           }
@@ -841,7 +846,7 @@ export const TeacherTestGenerationPage: React.FC<{
                     onClick={() =>
                       withSavedWeights(() =>
                         runAction(
-                          () => approveGeneratedTestsApi(labId, weekId, questionId),
+                          () => approveGeneratedTestsApi(apiPath),
                           'Could not approve the test cases.'
                         )
                       )
@@ -866,13 +871,15 @@ export const TeacherTestGenerationPage: React.FC<{
             <div className="status-box marks-bar">
               <div>
                 <p className="status-box-title">
-                  {state.points} marks across {scoringTests.length} test{' '}
-                  {scoringTests.length === 1 ? 'case' : 'cases'}
+                  {points === null ? '' : `${points} marks across `}
+                  {scoringTests.length} test {scoringTests.length === 1 ? 'case' : 'cases'}
                   {draftCount > 0 ? ' after approval' : ''}
                 </p>
                 <p className="status-box-text">
                   {totalWeight > 0
-                    ? `Marks for a test = its weight ÷ ${totalWeight} (all weights) × ${state.points}`
+                    ? `Marks for a test = its weight ÷ ${totalWeight} (all weights) × ${
+                        points ?? 'the points of the question in the week'
+                      }`
                     : 'Give at least one test case a weight above 0, or every score will be 0.'}
                 </p>
               </div>
@@ -914,16 +921,20 @@ export const TeacherTestGenerationPage: React.FC<{
                   {notice ??
                     `Changes here do not update the ${state.submission_count} existing ${
                       state.submission_count === 1 ? 'submission' : 'submissions'
-                    } until you score again.`}
+                    } until you score again${
+                      points === null ? '. Open the question in its week to do that' : ''
+                    }.`}
                 </p>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  disabled={isLocked}
-                  onClick={handleRegrade}
-                >
-                  Score Again
-                </button>
+                {points !== null && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={isLocked}
+                    onClick={handleRegrade}
+                  >
+                    Score Again
+                  </button>
+                )}
               </div>
             )}
 

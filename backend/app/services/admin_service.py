@@ -63,25 +63,24 @@ def scoring_status(grading_status: str | None) -> str:
 
 # --- Dashboard ---
 
-def evaluation_summary(db: Session, utc_offset: int, labs=None) -> EvaluationSummary:
-    """Submissions by scoring result, language and day. `labs` selects the ids of some labs."""
+def evaluation_summary(db: Session, utc_offset: int) -> EvaluationSummary:
+    """Submissions by scoring result, language and day."""
     zone = timezone(timedelta(minutes=utc_offset))
     first_day = datetime.now(zone).date() - timedelta(days=DAILY_DAYS - 1)
     start = int(datetime.combine(first_day, time.min, zone).timestamp())
     seconds = cast(extract("epoch", CodeSubmission.submitted_at) - start, Integer)
-    submissions = select(
-        CodeSubmission.grading_status,
-        CodeSubmission.language,
-        case((seconds >= 0, seconds // _DAY_SECONDS), else_=-1).label("day"),
-        (CodeSubmission.score * 100 / func.nullif(CodeSubmission.max_score, 0)).label("percent"),
-    ).where(SUBMITTED)
-    if labs is not None:
-        submissions = (
-            submissions.join(LabQuestion, LabQuestion.id == CodeSubmission.question_id)
-            .join(LabWeek, LabWeek.id == LabQuestion.week_id)
-            .where(LabWeek.lab_id.in_(labs))
+    rows = (
+        select(
+            CodeSubmission.grading_status,
+            CodeSubmission.language,
+            case((seconds >= 0, seconds // _DAY_SECONDS), else_=-1).label("day"),
+            (CodeSubmission.score * 100 / func.nullif(CodeSubmission.max_score, 0)).label(
+                "percent"
+            ),
         )
-    rows = submissions.subquery()
+        .where(SUBMITTED)
+        .subquery()
+    )
     groups = db.execute(
         select(
             rows.c.grading_status,

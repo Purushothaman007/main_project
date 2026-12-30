@@ -29,7 +29,7 @@ from app.services import admin_service, cat_service, score_service
 RECENT_ITEMS = 8
 
 
-def teacher_dashboard(db: Session, labs, utc_offset: int) -> TeacherDashboardResponse:
+def teacher_dashboard(db: Session, labs) -> TeacherDashboardResponse:
     """`labs` selects the ids of the labs of this teacher."""
     student_count = (
         select(func.count(LabEnrollment.student_id.distinct()))
@@ -74,7 +74,6 @@ def teacher_dashboard(db: Session, labs, utc_offset: int) -> TeacherDashboardRes
     ).all()
     return TeacherDashboardResponse(
         student_count=joins[0].student_count if joins else 0,
-        evaluation=admin_service.evaluation_summary(db, utc_offset, labs),
         recent_submissions=admin_service.submission_items(
             db, Lab.id.in_(labs), limit=RECENT_ITEMS
         ),

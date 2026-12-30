@@ -1,4 +1,4 @@
-import { FlaskConical, LayoutDashboard } from 'lucide-react';
+import { FlaskConical, LayoutDashboard, LibraryBig } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   addLabTeacherApi,
@@ -12,6 +12,7 @@ import {
   getTeacherLabsApi,
   removeLabStudentApi,
   removeLabTeacherApi,
+  weekQuestionPath,
 } from '../api/client';
 import { plural } from '../components/AdminShared';
 import { TeacherWeeks } from '../components/AdminWeeks';
@@ -21,6 +22,11 @@ import { BackLink, LabHeading, RoleBadge } from '../components/PageHeader';
 import { PortalLayout, PortalSidebar } from '../components/PortalLayout';
 import { TeacherSubmissions } from '../components/SubmissionList';
 import { TeacherDashboard } from '../components/TeacherDashboard';
+import {
+  BankQuestionFormPage,
+  BankQuestionTestsPage,
+  TeacherQuestionBank,
+} from '../components/TeacherQuestionBank';
 import { StudentFilter, TeacherStudentPage, TeacherStudents } from '../components/TeacherStudents';
 import { SearchField } from '../components/TeacherWeekMarks';
 import {
@@ -117,6 +123,8 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
   const isDashboard = currentPath === '/teacher';
   const isLabsPage = currentPath === '/teacher/labs';
   const isInLabs = currentPath.startsWith('/teacher/labs');
+  // Optionally a question number or "new", then optionally its test cases.
+  const bankMatch = currentPath.match(/^\/teacher\/question-bank(?:\/(new|\d+)(\/tests)?)?$/);
 
   // My Labs state
   const [labs, setLabs] = useState<Lab[]>([]);
@@ -410,19 +418,23 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
         onClick: () => onNavigate('/teacher/labs'),
       },
       {
+        label: 'Question Bank',
+        icon: LibraryBig,
+        active: bankMatch !== null,
+        onClick: () => onNavigate('/teacher/question-bank'),
+      },
+      {
         label: 'Dashboard',
         icon: LayoutDashboard,
-        active: !isInLabs && !isProfilePage,
+        active: !isInLabs && !bankMatch && !isProfilePage,
         onClick: () => onNavigate('/teacher'),
       },
     ],
-    hasAccountLinks: true,
   };
 
   return (
     <PortalLayout
       title="Teacher Portal"
-      user={user}
       onLogout={onLogout}
       onHome={() => onNavigate('/teacher/labs')}
       onProfile={() => onNavigate('/profile')}
@@ -454,9 +466,27 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
         />
       ) : questionTestsMatch ? (
         <TeacherTestGenerationPage
-          labId={Number(questionTestsMatch[1])}
-          weekId={Number(questionTestsMatch[2])}
-          questionId={Number(questionTestsMatch[3])}
+          apiPath={weekQuestionPath(
+            Number(questionTestsMatch[1]),
+            Number(questionTestsMatch[2]),
+            Number(questionTestsMatch[3])
+          )}
+          detailsPath={currentPath.replace(/tests$/, 'edit')}
+          backPath={currentPath.replace(/\/\d+\/tests$/, '')}
+          backLabel="All questions"
+          onNavigate={onNavigate}
+        />
+      ) : bankMatch?.[2] ? (
+        <BankQuestionTestsPage questionId={Number(bankMatch[1])} onNavigate={onNavigate} />
+      ) : bankMatch?.[1] ? (
+        <BankQuestionFormPage
+          key={bankMatch[1]}
+          questionId={bankMatch[1] === 'new' ? null : Number(bankMatch[1])}
+          onNavigate={onNavigate}
+        />
+      ) : bankMatch ? (
+        <TeacherQuestionBank
+          labs={labs.map((lab) => ({ value: String(lab.id), label: lab.name }))}
           onNavigate={onNavigate}
         />
       ) : studentMatch ? (

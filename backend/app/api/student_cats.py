@@ -70,10 +70,10 @@ def cat_items(db: Session, student_id: int, *filters) -> list[StudentCatItem]:
             )
         ).scalars()
     }
-    switches = cat_service.switch_counts(db, attempts) if attempts else {}
+    states = cat_service.attempt_states(db, attempts, student_id) if attempts else {}
 
     released = [week.id for week in weeks if week.cat.results_released]
-    decisions = cat_service.decided_marks(db, released) if released else {}
+    rules = cat_service.final_mark_rules(db, released) if released else {}
     released_points = {q: p for week_id in released for q, p in points[week_id].items()}
     marks = (
         score_service.question_scores(db, released_points, student_id) if released_points else {}
@@ -83,18 +83,20 @@ def cat_items(db: Session, student_id: int, *filters) -> list[StudentCatItem]:
     items = []
     for week, lab_name in rows:
         attempt = attempts.get(week.id)
-        switch_count = switches.get((week.id, student_id), 0)
+        attempt_state = states.get((week.id, student_id))
+        switch_count = attempt_state.switch_count if attempt_state else 0
         max_total = sum(points[week.id].values())
         result = None
-        decision = decisions.get((week.id, student_id))
-        if decision is not None:
-            score = cat_service.totals_by_student(marks, points[week.id]).get(student_id, 0)
+        if week.cat.results_released:
+            score = cat_service.totals_by_student(marks, points[week.id]).get(student_id)
             percent = cat_service.reduction_percent(week.cat, switch_count)
-            result = CatResult(
-                score=score,
-                reduction_percent=percent,
-                final_mark=cat_service.final_mark(decision, score, percent, max_total),
+            final_mark = rules[week.id].final_mark(
+                student_id, attempt_state, score, percent, max_total
             )
+            if final_mark is not None:
+                result = CatResult(
+                    score=score or 0, reduction_percent=percent, final_mark=final_mark
+                )
         opens_in = cat_service.as_utc(week.cat.starts_at) - now
         items.append(
             StudentCatItem(
