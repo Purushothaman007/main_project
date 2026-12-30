@@ -84,6 +84,40 @@ export interface CatStudent {
   final_mark: number | null;
   /** The teacher entered the final mark of this student. */
   is_edited: boolean;
+  /** The AI reviews of all questions together. "none" when nothing was submitted. */
+  review_status: ReviewStatus;
+}
+
+export type ReviewStatus = 'none' | 'pending' | 'processing' | 'completed' | 'failed';
+
+export interface ReviewContent {
+  complexity: { time_explanation: string; time: string; space_explanation: string; space: string };
+  quality: { readability: string; structure: string; naming: string; practices: string };
+  issues: {
+    logic: string[];
+    unnecessary_operations: string[];
+    inefficient_code: string[];
+    edge_cases: string[];
+  };
+  suggestions: { efficiency: string[]; alternatives: string[]; code_quality: string[] };
+}
+
+export interface QuestionReview {
+  question_id: number;
+  sequence_number: number;
+  title: string;
+  status: ReviewStatus;
+  language: string | null;
+  source_code: string | null;
+  review: ReviewContent | null;
+  /** Why it failed. Only sent to teachers. */
+  error: string | null;
+}
+
+export interface StudentReview {
+  /** False while somebody may still write the CAT. */
+  available: boolean;
+  questions: QuestionReview[];
 }
 
 export interface CatOverview {

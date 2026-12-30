@@ -19,6 +19,9 @@ from app.services.test_generation_service import normalize_input, normalize_outp
 # Replaced in tests.
 session_factory: Callable[[], Session] = SessionLocal
 
+# Called with the submission id after each scored submission. They must not raise.
+after_grading: list[Callable[[int], None]] = []
+
 
 def points_for(weight: int, total_weight: int, max_score: int) -> Decimal:
     """A test's share of the marks: weight / sum of weights * score."""
@@ -151,6 +154,9 @@ def grade_submission(submission_id: int) -> None:
             db.commit()
     except Exception as exc:
         logger.error(f"[Grading] Could not save submission {submission_id}: {exc}")
+        return
+    for callback in after_grading:
+        callback(submission_id)
 
 
 worker = BackgroundWorker("grading", grade_submission, threads=2)

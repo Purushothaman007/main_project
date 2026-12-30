@@ -51,6 +51,19 @@ def is_expired(attempt: CatAttempt, settings: CatSettings, now: datetime) -> boo
     return now > deadline(attempt, settings) + GRACE
 
 
+def is_over_for_everyone(db: Session, settings: CatSettings) -> bool:
+    """Nobody can start the CAT any more, and nobody is still writing."""
+    now = utc_now()
+    if cat_state(settings, now) != "closed":
+        return False
+    running = db.execute(
+        select(CatAttempt).where(
+            CatAttempt.week_id == settings.week_id, CatAttempt.finished_at.is_(None)
+        )
+    ).scalars()
+    return all(is_expired(attempt, settings, now) for attempt in running)
+
+
 # --- Marks ---
 
 def reduction_percent(settings: CatSettings, switch_count: int) -> float:

@@ -3,6 +3,8 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+from app.schemas.code_review import ReviewStatus
+
 Percent = Annotated[float, Field(ge=0, le=100)]
 # The full score, or the score after the reductions for leaving the exam screen.
 FinalChoice = Literal["score", "reduced"]
@@ -136,6 +138,8 @@ class CatStudent(BaseModel):
     final_mark: float | None = None
     # The teacher entered the final mark of this student.
     is_edited: bool = False
+    # The AI reviews of all questions together. "none" when the student submitted nothing.
+    review_status: ReviewStatus = "none"
 
 
 class CatOverview(BaseModel):

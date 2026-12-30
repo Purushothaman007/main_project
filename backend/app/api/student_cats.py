@@ -27,7 +27,8 @@ from app.schemas.cat import (
     LeaveRequest,
     StudentCatItem,
 )
-from app.services import cat_service, score_service
+from app.schemas.code_review import StudentReview
+from app.services import cat_service, review_service, score_service
 
 router = APIRouter(prefix="/api/student/labs/{lab_id}/cats", tags=["Student"])
 
@@ -148,6 +149,43 @@ def get_cat(
     return items[0]
 
 
+@router.get("/{week_id}/review", response_model=StudentReview)
+def get_my_review(
+    lab_id: int,
+    week_id: int,
+    db: Session = Depends(get_db),
+    current_student: User = Depends(require_student),
+):
+    """The AI review of the student's own code.
+
+    It says how to solve the questions better, so it waits until nobody is writing the CAT.
+    """
+    _get_enrolled_lab(db, lab_id, current_student.id)
+    settings = db.execute(
+        select(CatSettings)
+        .join(LabWeek, LabWeek.id == CatSettings.week_id)
+        .where(LabWeek.id == week_id, LabWeek.lab_id == lab_id, LabWeek.is_published.is_(True))
+    ).scalar_one_or_none()
+    if settings is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "CAT not found.")
+    cat_service.close_expired(db, [week_id], current_student.id)
+    finished = db.execute(
+        select(CatAttempt.id).where(
+            CatAttempt.week_id == week_id,
+            CatAttempt.student_id == current_student.id,
+            CatAttempt.finished_at.is_not(None),
+        )
+    ).scalar_one_or_none()
+    if finished is None or not cat_service.is_over_for_everyone(db, settings):
+        return StudentReview(available=False, questions=[])
+    return StudentReview(
+        available=True,
+        questions=review_service.student_reviews(
+            db, week_id, current_student.id, with_errors=False
+        ),
+    )
+
+
 def _load(
     db: Session, lab_id: int, week_id: int, student_id: int
 ) -> tuple[CatSettings, CatAttempt | None]:
@@ -199,6 +237,8 @@ def _finish(db: Session, attempt: CatAttempt, reason: str) -> None:
     db.commit()
     db.refresh(attempt)
     cat_service.grade(queued)
+    if not queued:  # otherwise the reviews start after the scoring
+        review_service.sync_student(attempt.week_id, attempt.student_id)
 
 
 @router.post("/{week_id}/start", response_model=ExamStartResponse)

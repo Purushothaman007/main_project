@@ -7,12 +7,14 @@ import {
   giveExtraTimeApi,
   ignoreSwitchApi,
   releaseCatMarksApi,
+  retryReviewsApi,
   stopCatApi,
 } from '../api/client';
 import { CatOverview, CatSettings, CatStudent, CatSwitch, FinalChoice } from '../types/cat';
 import { TeacherWeekDetail } from '../types/weeklyLab';
 import { downloadCsv, formatDateTime, formatTimeLeft, matchesSearch } from '../utils/format';
 import { plural } from './AdminShared';
+import { ReviewDialog, ReviewPill } from './CodeReview';
 import { confirmAction } from './ConfirmDialog';
 import { Modal } from './Modal';
 import { formatMarks } from './SubmissionScore';
@@ -252,7 +254,7 @@ const EditMarkDialog: React.FC<DialogProps & { student: CatStudent; maxTotal: nu
 };
 
 type OpenDialog =
-  | { kind: 'switches' | 'mark'; studentId: number }
+  | { kind: 'switches' | 'mark' | 'review'; studentId: number }
   | { kind: 'time'; studentId: number | null }
   | null;
 
@@ -273,11 +275,15 @@ export const CatStudentsTab: React.FC<{
 
   const isLive = data?.state === 'open' || data?.students.some((s) => s.status === 'active');
   const isScoring = (data?.pending_count ?? 0) > 0;
+  const isReviewing = data?.students.some(
+    (s) => s.review_status === 'pending' || s.review_status === 'processing'
+  );
   useEffect(() => {
-    if (isBusy || (!isLive && !isScoring && !error)) return;
-    const timer = window.setTimeout(reload, isLive ? LIVE_POLL_MS : POLL_MS);
+    if (isBusy || (!isLive && !isScoring && !isReviewing && !error)) return;
+    const isSlow = isLive || (isReviewing && !isScoring && !error);
+    const timer = window.setTimeout(reload, isSlow ? LIVE_POLL_MS : POLL_MS);
     return () => window.clearTimeout(timer);
-  }, [data, error, isLive, isScoring, isBusy, reload]);
+  }, [data, error, isLive, isScoring, isReviewing, isBusy, reload]);
 
   const run: Run = async (action) => {
     setActionError(null);
@@ -307,6 +313,7 @@ export const CatStudentsTab: React.FC<{
     data.students.filter((s) => s.status === status).length;
   const students = data.students.filter((s) => matchesSearch(search, [s.roll_no, s.name, s.email]));
   const editedCount = data.students.filter((s) => s.is_edited).length;
+  const failedReviews = data.students.filter((s) => s.review_status === 'failed').length;
   const isReleased = data.settings.results_released;
 
   const openDialog = (next: OpenDialog) => {
@@ -429,6 +436,20 @@ export const CatStudentsTab: React.FC<{
             : ' The marks are released, but students see them only while the CAT is published.')}
       </p>
 
+      {failedReviews > 0 && (
+        <p className="table-note">
+          The AI code review of {plural(failedReviews, 'student')} failed.{' '}
+          <button
+            type="button"
+            className="link-button"
+            disabled={isBusy}
+            onClick={() => void run(() => retryReviewsApi(labId, weekId, null))}
+          >
+            Try again
+          </button>
+        </p>
+      )}
+
       {data.students.length > 0 && (
         <div className="final-choice">
           <label htmlFor="final-choice">Final mark for all students</label>
@@ -468,6 +489,7 @@ export const CatStudentsTab: React.FC<{
                 <th>Score ({data.max_total})</th>
                 <th>After reduction</th>
                 <th>Final mark</th>
+                <th>AI Code Review</th>
                 <th>Action</th>
               </tr>
             </thead>
@@ -510,6 +532,23 @@ export const CatStudentsTab: React.FC<{
                     </div>
                   </td>
                   <td>
+                    {s.review_status === 'none' ? (
+                      <span className="muted-text">Not Available</span>
+                    ) : (
+                      <div className="review-cell">
+                        <ReviewPill status={s.review_status} />
+                        <button
+                          type="button"
+                          className="link-button"
+                          aria-label={`View the AI code analysis of ${s.name}`}
+                          onClick={() => openDialog({ kind: 'review', studentId: s.student_id })}
+                        >
+                          View Analysis
+                        </button>
+                      </div>
+                    )}
+                  </td>
+                  <td>
                     <div className="mark-actions">
                       {s.status !== 'active' && (
                         <button
@@ -544,6 +583,17 @@ export const CatStudentsTab: React.FC<{
 
       {dialog?.kind === 'switches' && dialogStudent && (
         <SwitchesDialog {...dialogProps} student={dialogStudent} />
+      )}
+      {dialog?.kind === 'review' && dialogStudent && (
+        <ReviewDialog
+          labId={labId}
+          weekId={weekId}
+          student={dialogStudent}
+          isBusy={isBusy}
+          error={actionError}
+          onRetry={() => run(() => retryReviewsApi(labId, weekId, dialogStudent.student_id))}
+          onClose={closeDialog}
+        />
       )}
       {dialog?.kind === 'mark' && dialogStudent && (
         <EditMarkDialog {...dialogProps} student={dialogStudent} maxTotal={data.max_total} />

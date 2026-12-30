@@ -39,6 +39,7 @@ import {
   LeaveKind,
   FinalChoice,
   StudentCat,
+  StudentReview,
 } from '../types/cat';
 import {
   BonusRequest,
@@ -919,6 +920,12 @@ export const getStudentCatApi = async (labId: number, catId: number): Promise<St
   return response.data;
 };
 
+/** The AI review of the student's own code. */
+export const getMyReviewApi = async (labId: number, catId: number): Promise<StudentReview> => {
+  const response = await api.get<StudentReview>(`/api/student/labs/${labId}/cats/${catId}/review`);
+  return response.data;
+};
+
 export const startCatApi = async (labId: number, catId: number): Promise<ExamStart> => {
   const response = await api.post<ExamStart>(`/api/student/labs/${labId}/cats/${catId}/start`, {
     device_key: getExamKey(),
@@ -970,6 +977,27 @@ const catPath = (labId: number, weekId: number): string =>
 
 export const getCatOverviewApi = async (labId: number, weekId: number): Promise<CatOverview> => {
   const response = await api.get<CatOverview>(catPath(labId, weekId));
+  return response.data;
+};
+
+export const getStudentReviewApi = async (
+  labId: number,
+  weekId: number,
+  studentId: number
+): Promise<StudentReview> => {
+  const response = await api.get<StudentReview>(`${catPath(labId, weekId)}/reviews/${studentId}`);
+  return response.data;
+};
+
+/** Without a student, the failed reviews of everyone are written again. */
+export const retryReviewsApi = async (
+  labId: number,
+  weekId: number,
+  studentId: number | null
+): Promise<CatOverview> => {
+  const response = await api.post<CatOverview>(`${catPath(labId, weekId)}/reviews/retry`, {
+    student_id: studentId,
+  });
   return response.data;
 };
 

@@ -5,6 +5,7 @@ from app.api.v1.execute import run_limiter
 from app.core.security import get_current_user, require_ready_user
 from app.main import app
 from app.models.user import User
+from app.services import review_service
 
 
 @pytest.fixture(autouse=True)
@@ -20,6 +21,14 @@ def skip_first_sign_in(request, monkeypatch):
             return current_user
 
         monkeypatch.setitem(app.dependency_overrides, require_ready_user, any_signed_in_user)
+
+
+@pytest.fixture(autouse=True)
+def queued_reviews(monkeypatch) -> list[int]:
+    """AI reviews are only written in tests that run them, never in the background."""
+    queued: list[int] = []
+    monkeypatch.setattr(review_service.worker, "enqueue", queued.append)
+    return queued
 
 
 @pytest.fixture()

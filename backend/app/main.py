@@ -59,16 +59,17 @@ async def lifespan(app: FastAPI):
     warm_up_connections()
 
     from app.services.grading_service import resume_interrupted_grading
+    from app.services.review_service import resume_interrupted_reviews
     from app.services.test_generation_service import fail_interrupted_jobs
 
-    for recover in (fail_interrupted_jobs, resume_interrupted_grading):
+    for recover in (fail_interrupted_jobs, resume_interrupted_grading, resume_interrupted_reviews):
         try:
             recover()
         except Exception as e:
             import logging
             logging.getLogger(__name__).warning(
                 f"Startup step {recover.__name__} failed "
-                f"(have migrations 003 and 004 been applied?): {e}"
+                f"(have all migrations been applied?): {e}"
             )
 
     yield  # application runs here

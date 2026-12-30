@@ -10,6 +10,7 @@ import { ExamStart, FinishReason, StudentCat } from '../types/cat';
 import { LANGUAGE_NAMES, SupportedLanguage } from '../types/weeklyLab';
 import { formatDateTime, formatWeekNum } from '../utils/format';
 import { EmptyBox, plural, RefreshButton } from './AdminShared';
+import { MyReview } from './CodeReview';
 import { ExamScreen } from './ExamScreen';
 import { BackLink } from './PageHeader';
 import { formatMarks } from './SubmissionScore';
@@ -315,6 +316,8 @@ export const StudentCatPage: React.FC<{
               </div>
             </div>
           )}
+
+          {cat.attempt === 'finished' && <MyReview labId={labId} catId={catId} />}
 
           <ErrorAlert message={startError} />
           {canStart ? (

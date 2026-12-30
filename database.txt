@@ -174,3 +174,6 @@ CREATE INDEX idx_code_submissions_student_question
 -- Allowed languages and CAT exams:
 -- see backend/migrations/007_cat_and_languages.sql. It adds public.cat_settings,
 -- public.cat_attempts, public.cat_switches, public.cat_marks, and columns to lab_weeks.
+
+-- AI reviews of CAT submissions:
+-- see backend/migrations/008_code_reviews.sql. It adds public.code_reviews.

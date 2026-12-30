@@ -107,7 +107,8 @@ Open `http://localhost:3000` in your browser.
 
 Run `backend/migrations/006_profiles_week_settings_marks.sql` after `005`, **before** starting this
 version of the backend. Signing in fails without it. Then run `backend/migrations/007_cat_and_languages.sql`
-(allowed languages and CATs); weeks do not load without it.
+(allowed languages and CATs); weeks do not load without it. Then run
+`backend/migrations/008_code_reviews.sql` (AI code reviews); the **Result** page of a CAT does not load without it.
 
 ### How it works
 
@@ -144,6 +145,10 @@ Teachers create a CAT in the lab's **CAT** tab, with the same questions and test
 - **Final marks:** in **Result** the teacher chooses once for all students whether the full score or the score
   after the reductions counts (at first the reduced one). The teacher can edit the mark of a single student, ignore
   unfair switches, and then release the marks. Students see no scores before that.
+- **AI code review:** when a student has submitted and the code is scored, the test generation model
+  (`TESTGEN_BASE_URL`, `TESTGEN_MODEL`) reviews the submission that counts for each question: complexity, code
+  quality, possible issues and suggestions. Reviews are written one after the other, about 10 seconds each. Teachers
+  open them in **Result**, students on the page of the CAT once it is over for everyone. They never change a mark.
 - **Limits:** a web page cannot fully block Alt+Tab, a second device or a changed browser. Keep an invigilator in
   the room.
 

@@ -11,6 +11,7 @@ from app.api.teacher_scores import _enrolled_ids, _get_week
 from app.core.database import get_db
 from app.core.security import require_teacher
 from app.models.cat import CatAttempt, CatMark, CatSwitch
+from app.models.code_submission import CodeSubmission
 from app.models.lab_question import LabQuestion
 from app.models.lab_week import LabWeek
 from app.models.user import User
@@ -25,7 +26,8 @@ from app.schemas.cat import (
     IgnoreSwitchRequest,
     ReleaseRequest,
 )
-from app.services import cat_service, score_service
+from app.schemas.code_review import RetryReviewsRequest, StudentReview
+from app.services import cat_service, review_service, score_service
 
 router = APIRouter(prefix="/api/teacher/labs/{lab_id}/weeks/{week_id}/cat", tags=["Teacher"])
 
@@ -63,6 +65,10 @@ def _overview(db: Session, week: LabWeek) -> CatOverview:
         attempts[attempt.student_id] = attempt
         if switch is not None:
             switches[attempt.student_id].append(switch)
+
+    finished = {student for student, attempt in attempts.items() if attempt.finished_at}
+    submitted = review_service.counted_submissions(marks, points, finished)
+    reviews = review_service.sync(db, submitted)
 
     students = []
     for student_id, name, email, roll_no, department in score_service.enrolled_students(
@@ -104,6 +110,9 @@ def _overview(db: Session, week: LabWeek) -> CatOverview:
             ),
             final_mark=rule.final_mark(student_id, attempt_state, score, percent, max_total),
             is_edited=rule.is_edited(student_id),
+            review_status=review_service.overall_status(
+                [reviews[i] for i in submitted.get(student_id, {}).values()]
+            ),
         )
         if attempt is not None:
             row.started_at = cat_service.as_utc(attempt.started_at)
@@ -131,6 +140,40 @@ def _overview(db: Session, week: LabWeek) -> CatOverview:
 
 @router.get("", response_model=CatOverview)
 def get_cat_overview(week: LabWeek = Depends(_get_cat), db: Session = Depends(get_db)):
+    return _overview(db, week)
+
+
+@router.get("/reviews/{student_id}", response_model=StudentReview)
+def get_student_review(
+    student_id: int, week: LabWeek = Depends(_get_cat), db: Session = Depends(get_db)
+):
+    """The AI review of every question this student submitted."""
+    finished = db.execute(
+        select(CatAttempt.id).where(
+            CatAttempt.week_id == week.id,
+            CatAttempt.student_id == student_id,
+            CatAttempt.finished_at.is_not(None),
+        )
+    ).scalar_one_or_none()
+    if finished is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This student has not submitted the CAT.")
+    return StudentReview(
+        available=True,
+        questions=review_service.student_reviews(db, week.id, student_id, with_errors=True),
+    )
+
+
+@router.post("/reviews/retry", response_model=CatOverview)
+def retry_reviews(
+    payload: RetryReviewsRequest, week: LabWeek = Depends(_get_cat), db: Session = Depends(get_db)
+):
+    """Write the failed AI reviews again, of one student or of all."""
+    failed = select(CodeSubmission.id).join(
+        LabQuestion, LabQuestion.id == CodeSubmission.question_id
+    ).where(LabQuestion.week_id == week.id)
+    if payload.student_id is not None:
+        failed = failed.where(CodeSubmission.student_id == payload.student_id)
+    review_service.retry_failed(db, failed)
     return _overview(db, week)
 
 
