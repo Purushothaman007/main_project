@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { FlaskConical, LayoutDashboard } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   addLabTeacherApi,
   createTeacherLabApi,
@@ -12,38 +13,79 @@ import {
   removeLabStudentApi,
   removeLabTeacherApi,
 } from '../api/client';
-import { PortalLayout, PortalNavItem } from '../components/PortalLayout';
+import { plural } from '../components/AdminShared';
+import { TeacherWeeks } from '../components/AdminWeeks';
+import { confirmAction } from '../components/ConfirmDialog';
+import { LabMaterialsTab, TeacherMaterials } from '../components/MaterialList';
+import { BackLink, LabHeading, RoleBadge } from '../components/PageHeader';
+import { PortalLayout, PortalSidebar } from '../components/PortalLayout';
+import { TeacherSubmissions } from '../components/SubmissionList';
+import { TeacherDashboard } from '../components/TeacherDashboard';
+import { StudentFilter, TeacherStudentPage, TeacherStudents } from '../components/TeacherStudents';
+import { SearchField } from '../components/TeacherWeekMarks';
 import {
   TeacherLabWeeksTab,
   TeacherQuestionFormPage,
-  TeacherSubmissionsPage,
-  TeacherWeekDetailPage,
   TeacherWeekFormPage,
 } from '../components/TeacherWeeklyViews';
 import { TeacherTestGenerationPage } from '../components/TeacherTestGeneration';
+import { LabScoresTab } from '../components/LabScoresTab';
+import { isWeekTab, TeacherWeekPage } from '../components/TeacherWeekPage';
+import { ScoringStatus } from '../types/admin';
 import { User } from '../types/auth';
 import { AvailableTeacher, Lab, LabStudent, LabTeacher } from '../types/lab';
+import { formatDate, matchesSearch } from '../utils/format';
+import { ProfilePage } from './ProfilePage';
 
 interface TeacherPortalProps {
   user: User;
   currentPath: string;
   onNavigate: (path: string) => void;
   onLogout: () => void;
+  onUserChange: (user: User) => void;
 }
 
-type LabDetailTab = 'assignments' | 'cat' | 'students' | 'teachers';
+const LAB_TABS = [
+  { id: 'assignments', label: 'Assignments' },
+  { id: 'scores', label: 'Scores' },
+  { id: 'cat', label: 'CAT' },
+  { id: 'materials', label: 'Study Materials' },
+  { id: 'students', label: 'Students' },
+  { id: 'teachers', label: 'Teachers' },
+] as const;
 
-const formatDate = (isoString: string | null): string => {
-  if (!isoString) return '—';
-  const date = new Date(isoString);
-  if (Number.isNaN(date.getTime())) {
-    return isoString;
+type LabDetailTab = (typeof LAB_TABS)[number]['id'];
+
+/** The lists over all labs, opened from the dashboard. The pages of a lab stay in the portal. */
+const TeacherPage: React.FC<{
+  path: string;
+  labs: Lab[];
+  onNavigate: (path: string) => void;
+}> = ({ path, labs, onNavigate }) => {
+  const [, , page, filter] = path.split('/');
+  const options = labs.map((lab) => ({ value: String(lab.id), label: lab.name }));
+  switch (page) {
+    case 'assignments':
+      return <TeacherWeeks key="lab" kind="lab" labs={options} onNavigate={onNavigate} />;
+    case 'cats':
+      return <TeacherWeeks key="cat" kind="cat" labs={options} onNavigate={onNavigate} />;
+    case 'students':
+      return (
+        <TeacherStudents filter={(filter as StudentFilter) ?? null} onNavigate={onNavigate} />
+      );
+    case 'submissions':
+      return (
+        <TeacherSubmissions
+          scoring={(filter as ScoringStatus) ?? null}
+          labs={options}
+          onNavigate={onNavigate}
+        />
+      );
+    case 'materials':
+      return <TeacherMaterials labs={options} onNavigate={onNavigate} />;
+    default:
+      return null;
   }
-  return date.toLocaleDateString(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  });
 };
 
 export const TeacherPortal: React.FC<TeacherPortalProps> = ({
@@ -51,13 +93,11 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
   currentPath,
   onNavigate,
   onLogout,
+  onUserChange,
 }) => {
+  const isProfilePage = currentPath === '/profile';
   const isCreatePage = currentPath === '/teacher/labs/new';
-  const weekNewMatch = currentPath.match(/^\/teacher\/labs\/(\d+)\/weeks\/new$/);
-  const weekEditMatch = currentPath.match(/^\/teacher\/labs\/(\d+)\/weeks\/(\d+)\/edit$/);
-  const weekSubmissionsMatch = currentPath.match(
-    /^\/teacher\/labs\/(\d+)\/weeks\/(\d+)\/submissions$/
-  );
+  const weekNewMatch = currentPath.match(/^\/teacher\/labs\/(\d+)\/(weeks|cats)\/new$/);
   const questionNewMatch = currentPath.match(
     /^\/teacher\/labs\/(\d+)\/weeks\/(\d+)\/questions\/new$/
   );
@@ -67,19 +107,16 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
   const questionTestsMatch = currentPath.match(
     /^\/teacher\/labs\/(\d+)\/weeks\/(\d+)\/questions\/(\d+)\/tests$/
   );
-  const weekDetailMatch = currentPath.match(/^\/teacher\/labs\/(\d+)\/weeks\/(\d+)$/);
+  // The week number, then optionally a tab, then optionally a submission.
+  const weekMatch = currentPath.match(
+    /^\/teacher\/labs\/(\d+)\/weeks\/(\d+)(?:\/([a-z]+)(?:\/(\d+))?)?$/
+  );
   const detailMatch = currentPath.match(/^\/teacher\/labs\/(\d+)$/);
   const selectedLabId = detailMatch ? Number(detailMatch[1]) : null;
-  const isMyLabsRoot =
-    !isCreatePage &&
-    selectedLabId === null &&
-    !weekNewMatch &&
-    !weekEditMatch &&
-    !weekSubmissionsMatch &&
-    !questionNewMatch &&
-    !questionEditMatch &&
-    !questionTestsMatch &&
-    !weekDetailMatch;
+  const studentMatch = currentPath.match(/^\/teacher\/labs\/(\d+)\/students\/(\d+)$/);
+  const isDashboard = currentPath === '/teacher';
+  const isLabsPage = currentPath === '/teacher/labs';
+  const isInLabs = currentPath.startsWith('/teacher/labs');
 
   // My Labs state
   const [labs, setLabs] = useState<Lab[]>([]);
@@ -102,6 +139,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
 
   // Students state
   const [students, setStudents] = useState<LabStudent[]>([]);
+  const [studentSearch, setStudentSearch] = useState('');
   const [isLoadingStudents, setIsLoadingStudents] = useState(false);
   const [studentsError, setStudentsError] = useState<string | null>(null);
   const [studentsSuccess, setStudentsSuccess] = useState<string | null>(null);
@@ -117,6 +155,9 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
   const [teachersError, setTeachersError] = useState<string | null>(null);
   const [teachersSuccess, setTeachersSuccess] = useState<string | null>(null);
 
+  const labsRef = useRef(labs);
+  labsRef.current = labs;
+
   const loadLabs = useCallback(async () => {
     setIsLoadingLabs(true);
     setLabsError(null);
@@ -131,9 +172,11 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
   }, []);
 
   const loadLabDetail = useCallback(async (labId: number) => {
-    setIsLoadingDetail(true);
+    // The list already has the same details, so the page opens at once.
+    const known = labsRef.current.find((lab) => lab.id === labId) ?? null;
+    setIsLoadingDetail(known === null);
     setDetailError(null);
-    setSelectedLab(null);
+    setSelectedLab(known);
     try {
       const data = await getTeacherLabDetailApi(labId);
       setSelectedLab(data);
@@ -161,10 +204,12 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
     setIsLoadingTeachers(true);
     setTeachersError(null);
     try {
-      const current = await getLabTeachersApi(labId);
+      const [current, available] = await Promise.all([
+        getLabTeachersApi(labId),
+        isOwner ? getAvailableLabTeachersApi(labId) : null,
+      ]);
       setLabTeachers(current);
-      if (isOwner) {
-        const available = await getAvailableLabTeachersApi(labId);
+      if (available) {
         setAvailableTeachers(available);
         setSelectedTeacherId(available.length > 0 ? String(available[0].id) : '');
       } else {
@@ -179,15 +224,15 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
   }, []);
 
   useEffect(() => {
-    if (isMyLabsRoot) {
-      loadLabs();
-    }
-  }, [isMyLabsRoot, loadLabs]);
+    // Most pages need the labs, for example for a filter. The labs page also shows their numbers.
+    loadLabs();
+  }, [isLabsPage, loadLabs]);
 
   useEffect(() => {
     if (selectedLabId !== null) {
       setActiveTab('assignments');
       setStudents([]);
+      setStudentSearch('');
       setStudentsError(null);
       setStudentsSuccess(null);
       setLabTeachers([]);
@@ -223,6 +268,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
         description: labDescription.trim() || undefined,
       });
       setCreatedLab(created);
+      setLabs((prev) => [created, ...prev]);
       setLabName('');
       setLabDescription('');
     } catch (err) {
@@ -234,19 +280,20 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
 
   const handleDeleteLab = async () => {
     if (!selectedLab || !selectedLab.is_owner) return;
-    if (
-      !window.confirm(
-        `Delete lab "${selectedLab.name}"? This will permanently remove all weeks, questions, study materials, enrollments, and student submissions in this lab.`
-      )
-    ) {
-      return;
-    }
+    const isConfirmed = await confirmAction({
+      title: `Delete lab "${selectedLab.name}"?`,
+      message:
+        'This permanently removes all weeks, CATs, study materials, enrollments and student submissions in this lab. It cannot be undone.',
+      confirmLabel: 'Delete Lab',
+      isDanger: true,
+    });
+    if (!isConfirmed) return;
 
     setDetailError(null);
     setIsDeletingLab(true);
     try {
       await deleteTeacherLabApi(selectedLab.id);
-      onNavigate('/teacher');
+      onNavigate('/teacher/labs');
     } catch (err) {
       setDetailError(extractApiError(err, 'Could not delete lab.'));
       setIsDeletingLab(false);
@@ -255,13 +302,13 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
 
   const handleRemoveStudent = async (student: LabStudent) => {
     if (!selectedLab || !selectedLab.is_owner) return;
-    if (
-      !window.confirm(
-        `Remove student "${student.name}" (${student.email}) from "${selectedLab.name}"? This will unenroll them and delete their submissions for this lab.`
-      )
-    ) {
-      return;
-    }
+    const isConfirmed = await confirmAction({
+      title: `Remove ${student.name} from this lab?`,
+      message: `${student.email} is no longer enrolled in ${selectedLab.name}, and their submissions in this lab are deleted.`,
+      confirmLabel: 'Remove Student',
+      isDanger: true,
+    });
+    if (!isConfirmed) return;
 
     setStudentsError(null);
     setStudentsSuccess(null);
@@ -307,13 +354,13 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
 
   const handleRemoveTeacher = async (teacher: LabTeacher) => {
     if (!selectedLab || !selectedLab.is_owner || teacher.is_owner) return;
-    if (
-      !window.confirm(
-        `Remove co-teacher "${teacher.name}" (${teacher.email}) from "${selectedLab.name}"? They will lose access to this lab.`
-      )
-    ) {
-      return;
-    }
+    const isConfirmed = await confirmAction({
+      title: `Remove co-teacher ${teacher.name}?`,
+      message: `${teacher.email} loses access to ${selectedLab.name}.`,
+      confirmLabel: 'Remove Co-Teacher',
+      isDanger: true,
+    });
+    if (!isConfirmed) return;
 
     setTeachersError(null);
     setTeachersSuccess(null);
@@ -344,46 +391,51 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
     }
   };
 
-  const navItems: PortalNavItem[] = [
-    {
-      label: 'My Labs',
-      active: !isCreatePage,
-      onClick: () => onNavigate('/teacher'),
-    },
-    {
-      label: 'Create Lab',
-      active: isCreatePage,
-      onClick: () => {
-        setCreateError(null);
-        setCreatedLab(null);
-        onNavigate('/teacher/labs/new');
+  const shownStudents = students.filter((s) =>
+    matchesSearch(studentSearch, [s.name, s.roll_no, s.email, s.department])
+  );
+
+  const openCreatePage = () => {
+    setCreateError(null);
+    setCreatedLab(null);
+    onNavigate('/teacher/labs/new');
+  };
+
+  const sidebar: PortalSidebar = {
+    links: [
+      {
+        label: 'My Labs',
+        icon: FlaskConical,
+        active: isInLabs,
+        onClick: () => onNavigate('/teacher/labs'),
       },
-    },
-  ];
+      {
+        label: 'Dashboard',
+        icon: LayoutDashboard,
+        active: !isInLabs && !isProfilePage,
+        onClick: () => onNavigate('/teacher'),
+      },
+    ],
+    hasAccountLinks: true,
+  };
 
   return (
     <PortalLayout
       title="Teacher Portal"
       user={user}
       onLogout={onLogout}
-      navItems={navItems}
+      onHome={() => onNavigate('/teacher/labs')}
+      onProfile={() => onNavigate('/profile')}
+      isProfileOpen={isProfilePage}
+      sidebar={sidebar}
     >
-      {weekNewMatch ? (
+      {isProfilePage ? (
+        <ProfilePage user={user} onSaved={onUserChange} />
+      ) : weekNewMatch ? (
         <TeacherWeekFormPage
+          key={weekNewMatch[2]}
           labId={Number(weekNewMatch[1])}
-          weekId={null}
-          onNavigate={onNavigate}
-        />
-      ) : weekEditMatch ? (
-        <TeacherWeekFormPage
-          labId={Number(weekEditMatch[1])}
-          weekId={Number(weekEditMatch[2])}
-          onNavigate={onNavigate}
-        />
-      ) : weekSubmissionsMatch ? (
-        <TeacherSubmissionsPage
-          labId={Number(weekSubmissionsMatch[1])}
-          weekId={Number(weekSubmissionsMatch[2])}
+          kind={weekNewMatch[2] === 'cats' ? 'cat' : 'lab'}
           onNavigate={onNavigate}
         />
       ) : questionNewMatch ? (
@@ -407,10 +459,32 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
           questionId={Number(questionTestsMatch[3])}
           onNavigate={onNavigate}
         />
-      ) : weekDetailMatch ? (
-        <TeacherWeekDetailPage
-          labId={Number(weekDetailMatch[1])}
-          weekId={Number(weekDetailMatch[2])}
+      ) : studentMatch ? (
+        <TeacherStudentPage
+          key={currentPath}
+          labId={Number(studentMatch[1])}
+          studentId={Number(studentMatch[2])}
+          onNavigate={onNavigate}
+        />
+      ) : isDashboard ? (
+        <TeacherDashboard
+          labs={labs}
+          isLoadingLabs={isLoadingLabs}
+          labsError={labsError}
+          onReloadLabs={loadLabs}
+          onNavigate={onNavigate}
+        />
+      ) : !isInLabs ? (
+        <>
+          <BackLink onClick={() => onNavigate('/teacher')}>Back to Dashboard</BackLink>
+          <TeacherPage path={currentPath} labs={labs} onNavigate={onNavigate} />
+        </>
+      ) : weekMatch ? (
+        <TeacherWeekPage
+          labId={Number(weekMatch[1])}
+          weekId={Number(weekMatch[2])}
+          tab={weekMatch[3] && isWeekTab(weekMatch[3]) ? weekMatch[3] : 'details'}
+          submissionId={weekMatch[4] ? Number(weekMatch[4]) : null}
           onNavigate={onNavigate}
         />
       ) : isCreatePage ? (
@@ -441,7 +515,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
                 <button
                   type="button"
                   className="link-button"
-                  onClick={() => onNavigate('/teacher')}
+                  onClick={() => onNavigate('/teacher/labs')}
                 >
                   Back to My Labs
                 </button>
@@ -495,7 +569,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
               <button
                 type="button"
                 className="btn btn-secondary"
-                onClick={() => onNavigate('/teacher')}
+                onClick={() => onNavigate('/teacher/labs')}
                 disabled={isCreating}
               >
                 Cancel
@@ -505,15 +579,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
         </section>
       ) : selectedLabId !== null ? (
         <section className="portal-section">
-          <div className="detail-top-bar">
-            <button
-              type="button"
-              className="link-button"
-              onClick={() => onNavigate('/teacher')}
-            >
-              &larr; Back to My Labs
-            </button>
-          </div>
+          <BackLink onClick={() => onNavigate('/teacher/labs')}>Back to My Labs</BackLink>
 
           {isLoadingDetail ? (
             <p className="loading-text">Loading lab details...</p>
@@ -530,28 +596,21 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
               )}
 
               <div className="lab-detail-header">
-                <div>
-                  <div className="lab-title-row">
-                    <h1>{selectedLab.name}</h1>
-                    <span
-                      className={`role-badge ${
-                        selectedLab.is_owner ? 'role-badge-owner' : 'role-badge-shared'
-                      }`}
-                    >
+                <LabHeading
+                  name={selectedLab.name}
+                  description={selectedLab.description}
+                  badge={
+                    <RoleBadge isOwner={selectedLab.is_owner}>
                       {selectedLab.is_owner ? 'Owner' : 'Co-Teacher'}
-                    </span>
-                  </div>
-                  {selectedLab.description && (
-                    <p className="lab-detail-description">
-                      {selectedLab.description}
-                    </p>
-                  )}
+                    </RoleBadge>
+                  }
+                >
                   {!selectedLab.is_owner && (
                     <p className="lab-shared-by">
                       Created by {selectedLab.owner_name} &middot; Shared lab
                     </p>
                   )}
-                </div>
+                </LabHeading>
                 <div className="lab-header-actions">
                   <div className="join-code-box">
                     <span className="join-code-label">Join Code</span>
@@ -571,59 +630,45 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
               </div>
 
               <div className="subtabs" role="tablist" aria-label="Lab sections">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === 'assignments'}
-                  className={`subtab-btn ${activeTab === 'assignments' ? 'is-active' : ''}`}
-                  onClick={() => setActiveTab('assignments')}
-                >
-                  Assignments
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === 'cat'}
-                  className={`subtab-btn ${activeTab === 'cat' ? 'is-active' : ''}`}
-                  onClick={() => setActiveTab('cat')}
-                >
-                  CAT
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === 'students'}
-                  className={`subtab-btn ${activeTab === 'students' ? 'is-active' : ''}`}
-                  onClick={() => setActiveTab('students')}
-                >
-                  Students
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === 'teachers'}
-                  className={`subtab-btn ${activeTab === 'teachers' ? 'is-active' : ''}`}
-                  onClick={() => setActiveTab('teachers')}
-                >
-                  Teachers
-                </button>
+                {LAB_TABS.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === tab.id}
+                    className={`subtab-btn ${activeTab === tab.id ? 'is-active' : ''}`}
+                    onClick={() => setActiveTab(tab.id)}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
               </div>
 
-              {activeTab === 'assignments' && (
+              {(activeTab === 'assignments' || activeTab === 'cat') && (
                 <TeacherLabWeeksTab
+                  key={activeTab}
                   labId={selectedLab.id}
+                  kind={activeTab === 'cat' ? 'cat' : 'lab'}
+                  canDelete={selectedLab.is_owner}
                   onNavigate={onNavigate}
                 />
               )}
 
-              {activeTab === 'cat' && (
-                <div className="status-box">
-                  <p className="status-box-title">CAT — Coming soon</p>
-                  <p className="status-box-text">
-                    Continuous Assessment Tests and exam monitoring will be
-                    available in a future update.
-                  </p>
-                </div>
+              {activeTab === 'scores' && (
+                <LabScoresTab
+                  labId={selectedLab.id}
+                  labName={selectedLab.name}
+                  onNavigate={onNavigate}
+                />
+              )}
+
+              {activeTab === 'materials' && (
+                <LabMaterialsTab
+                  key={selectedLab.id}
+                  area="teacher"
+                  labId={selectedLab.id}
+                  onNavigate={onNavigate}
+                />
               )}
 
               {activeTab === 'students' && (
@@ -647,45 +692,70 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
                       <p className="status-box-title">No students joined yet</p>
                       <p className="status-box-text">
                         Share join code <strong>{selectedLab.join_code}</strong>{' '}
-                        with your students once student enrollment is enabled.
+                        with your students. They enter it in My Labs, under Join Lab.
                       </p>
                     </div>
                   ) : (
-                    <div className="table-wrap">
-                      <table className="data-table">
-                        <thead>
-                          <tr>
-                            <th>Name</th>
-                            <th>Email</th>
-                            <th>Joined</th>
-                            {selectedLab.is_owner && <th>Action</th>}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {students.map((student) => (
-                            <tr key={student.id}>
-                              <td>{student.name}</td>
-                              <td>{student.email}</td>
-                              <td>{formatDate(student.joined_at)}</td>
-                              {selectedLab.is_owner && (
+                    <>
+                      <div className="filter-bar">
+                        <SearchField value={studentSearch} onChange={setStudentSearch} />
+                      </div>
+                      <p className="table-note" role="status">
+                        {shownStudents.length} of {plural(students.length, 'student')}. Select a
+                        name to see the student's progress.
+                      </p>
+                      <div className="table-wrap">
+                        <table className="data-table data-table-medium">
+                          <thead>
+                            <tr>
+                              <th>Roll No</th>
+                              <th>Name</th>
+                              <th>Email</th>
+                              <th>Department</th>
+                              <th>Joined</th>
+                              {selectedLab.is_owner && <th>Action</th>}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {shownStudents.map((student) => (
+                              <tr key={student.id}>
+                                <td>{student.roll_no ?? '—'}</td>
                                 <td>
                                   <button
                                     type="button"
-                                    className="btn btn-danger-outline btn-sm"
-                                    disabled={removingStudentId === student.id}
-                                    onClick={() => handleRemoveStudent(student)}
+                                    className="link-button table-link"
+                                    onClick={() =>
+                                      onNavigate(
+                                        `/teacher/labs/${selectedLab.id}/students/${student.id}`
+                                      )
+                                    }
                                   >
-                                    {removingStudentId === student.id
-                                      ? 'Removing...'
-                                      : 'Remove'}
+                                    {student.name}
                                   </button>
                                 </td>
-                              )}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                                <td>{student.email}</td>
+                                <td>{student.department ?? '—'}</td>
+                                <td>{formatDate(student.joined_at)}</td>
+                                {selectedLab.is_owner && (
+                                  <td>
+                                    <button
+                                      type="button"
+                                      className="btn btn-danger-outline btn-sm"
+                                      disabled={removingStudentId === student.id}
+                                      onClick={() => handleRemoveStudent(student)}
+                                    >
+                                      {removingStudentId === student.id
+                                        ? 'Removing...'
+                                        : 'Remove'}
+                                    </button>
+                                  </td>
+                                )}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
                   )}
                 </div>
               )}
@@ -770,19 +840,11 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
                               <td>{teacher.name}</td>
                               <td>{teacher.email}</td>
                               <td>
-                                <span
-                                  className={`role-badge ${
-                                    teacher.is_owner
-                                      ? 'role-badge-owner'
-                                      : 'role-badge-shared'
-                                  }`}
-                                >
-                                  {teacher.is_owner
-                                    ? 'Parent Teacher'
-                                    : 'Co-Teacher'}
-                                </span>
+                                <RoleBadge isOwner={teacher.is_owner}>
+                                  {teacher.is_owner ? 'Parent Teacher' : 'Co-Teacher'}
+                                </RoleBadge>
                               </td>
-                              <td>{formatDate(teacher.added_at)}</td>
+                              <td>{teacher.added_at ? formatDate(teacher.added_at) : '—'}</td>
                               {selectedLab.is_owner && (
                                 <td>
                                   {teacher.is_owner ? (
@@ -817,8 +879,11 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
           <div className="section-header-row">
             <div>
               <h1>My Labs</h1>
-              <p>Select a lab to view its join code and details.</p>
+              <p>Select a lab to manage its assignments, CATs, files and students.</p>
             </div>
+            <button type="button" className="btn btn-primary" onClick={openCreatePage}>
+              + Create Lab
+            </button>
           </div>
 
           {labsError && (
@@ -827,24 +892,15 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
             </div>
           )}
 
-          {isLoadingLabs ? (
+          {isLoadingLabs && labs.length === 0 ? (
             <p className="loading-text">Loading labs...</p>
           ) : labs.length === 0 ? (
             <div className="status-box empty-state-box">
               <p className="status-box-title">No labs created yet</p>
               <p className="status-box-text">
-                Create your first coding lab to generate a join code for your
+                Use the Create Lab button to make your first lab. You get a join code for your
                 students.
               </p>
-              <div>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => onNavigate('/teacher/labs/new')}
-                >
-                  Create Lab
-                </button>
-              </div>
             </div>
           ) : (
             <div className="lab-list">
@@ -858,13 +914,9 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
                   <div className="lab-list-main">
                     <div className="lab-list-title-row">
                       <span className="lab-list-title">{lab.name}</span>
-                      <span
-                        className={`role-badge ${
-                          lab.is_owner ? 'role-badge-owner' : 'role-badge-shared'
-                        }`}
-                      >
+                      <RoleBadge isOwner={lab.is_owner}>
                         {lab.is_owner ? 'Owner' : 'Shared'}
-                      </span>
+                      </RoleBadge>
                     </div>
                     {lab.description && (
                       <span className="lab-list-desc">{lab.description}</span>
@@ -879,6 +931,13 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
                             }`
                           : 'Only you'
                         : `Parent teacher: ${lab.owner_name}`}
+                    </span>
+                    <span className="lab-list-teacher">
+                      {[
+                        plural(lab.student_count, 'student'),
+                        plural(lab.assignment_count, 'assignment'),
+                        plural(lab.cat_count, 'CAT'),
+                      ].join(' · ')}
                     </span>
                   </div>
                   <div className="lab-list-meta">

@@ -13,25 +13,8 @@ CREATE TABLE users (
 
 
 
-Admin:
-
-Email : admin@cit.edu.in
-Password : admin
-
-
--- update users
--- set password_hash='2b12$Vjk2Ow3tsUBCNBPh/UHcVuIi/w32KqH5HV0vU5uPhQpxsKEOBjnj.'
--- where id=1;
-
-
-USERS:
-
-teacher1@cit.edu.in
-Password:teacher1
-
-
-student1@cit.edu.in
-Password:student1
+-- Passwords are not kept in this file. Teachers and students get a new one from the admin
+-- (Accounts page). The admin changes their own on the profile page.
 
 
 
@@ -183,3 +166,11 @@ CREATE INDEX idx_code_submissions_student_question
 
 -- Answer checkers:
 -- see backend/migrations/005_answer_checkers.sql. It adds public.question_checkers.
+
+-- Profiles, week settings and teacher-edited marks:
+-- see backend/migrations/006_profiles_week_settings_marks.sql. It adds public.user_profiles and
+-- public.score_adjustments, and columns to users, lab_weeks and question_test_cases.
+
+-- Allowed languages and CAT exams:
+-- see backend/migrations/007_cat_and_languages.sql. It adds public.cat_settings,
+-- public.cat_attempts, public.cat_switches, public.cat_marks, and columns to lab_weeks.

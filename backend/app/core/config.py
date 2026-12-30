@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     AUTH_SECRET_KEY: str = Field(default="", description="Secret key for signing auth tokens")
     AUTH_TOKEN_EXPIRE_MINUTES: int = Field(default=480, description="Auth token expiration in minutes")
 
+    EXECUTIONS_PER_MINUTE: int = Field(
+        default=20, description="How often one person can run code per minute"
+    )
+
     # Supabase Storage (Study Materials)
     SUPABASE_URL: str = Field(default="", description="Supabase project URL")
     SUPABASE_SERVICE_ROLE_KEY: str = Field(

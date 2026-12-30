@@ -2,17 +2,25 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
+from app.core.database import warm_up_connections
 from app.core.logging_config import setup_logging
 from app.api.v1.health import router as health_router
 from app.api.v1.execute import router as execute_router
 from app.api.v1.hints import router as hints_router
 from app.api.auth import router as auth_router
+from app.api.profile import router as profile_router
 from app.api.admin import router as admin_router
+from app.api.admin_monitoring import router as admin_monitoring_router
 from app.api.teacher import router as teacher_router
 from app.api.teacher_weekly import router as teacher_weekly_router
 from app.api.teacher_test_generation import router as teacher_test_generation_router
+from app.api.teacher_scores import router as teacher_scores_router
+from app.api.teacher_dashboard import router as teacher_dashboard_router
 from app.api.student import router as student_router
 from app.api.student_weekly import router as student_weekly_router
+from app.api.student_cats import router as student_cats_router
+from app.api.student_overview import router as student_overview_router
+from app.api.teacher_cats import router as teacher_cats_router
 from app.api.study_materials import router as study_materials_router
 
 setup_logging()
@@ -43,6 +51,8 @@ async def lifespan(app: FastAPI):
         logging.getLogger(__name__).warning(
             f"Docker unavailable at startup, warm pool disabled: {e}"
         )
+
+    warm_up_connections()
 
     from app.services.grading_service import resume_interrupted_grading
     from app.services.test_generation_service import fail_interrupted_jobs
@@ -83,12 +93,19 @@ app.add_middleware(
 # Register routers
 app.include_router(health_router)
 app.include_router(auth_router)
+app.include_router(profile_router)
 app.include_router(admin_router)
+app.include_router(admin_monitoring_router)
 app.include_router(teacher_router)
 app.include_router(teacher_weekly_router)
 app.include_router(teacher_test_generation_router)
+app.include_router(teacher_scores_router)
+app.include_router(teacher_dashboard_router)
 app.include_router(student_router)
 app.include_router(student_weekly_router)
+app.include_router(student_cats_router)
+app.include_router(student_overview_router)
+app.include_router(teacher_cats_router)
 app.include_router(study_materials_router)
 app.include_router(execute_router, prefix=settings.API_V1_STR)
 app.include_router(hints_router)

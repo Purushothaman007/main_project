@@ -1,4 +1,17 @@
+import { CatSettings, CatSettingsRequest } from './cat';
+
 export type SupportedLanguage = 'python' | 'java' | 'cpp';
+
+export const LANGUAGE_NAMES: Record<SupportedLanguage, string> = {
+  python: 'Python 3.11',
+  java: 'Java 17',
+  cpp: 'C++ (GCC)',
+};
+
+export const SUPPORTED_LANGUAGES = Object.keys(LANGUAGE_NAMES) as SupportedLanguage[];
+
+/** A CAT is a week of kind "cat" with extra settings. */
+export type WeekKind = 'lab' | 'cat';
 
 export interface ExecutionRequest {
   language: SupportedLanguage;
@@ -22,9 +35,14 @@ export interface WeekUpsertRequest {
   title: string;
   instructions?: string | null;
   is_published: boolean;
+  allow_copy_paste: boolean;
+  hints_enabled: boolean;
+  allowed_languages: SupportedLanguage[];
+  cat?: CatSettingsRequest;
 }
 
 export interface WeekCreateRequest extends WeekUpsertRequest {
+  kind: WeekKind;
   question_ids: number[];
 }
 
@@ -35,6 +53,11 @@ export interface TeacherWeekSummary {
   title: string;
   instructions: string | null;
   is_published: boolean;
+  allow_copy_paste: boolean;
+  hints_enabled: boolean;
+  allowed_languages: SupportedLanguage[];
+  kind: WeekKind;
+  cat: CatSettings | null;
   created_at: string;
   question_count: number;
 }
@@ -61,6 +84,11 @@ export interface TeacherWeekDetail {
   title: string;
   instructions: string | null;
   is_published: boolean;
+  allow_copy_paste: boolean;
+  hints_enabled: boolean;
+  allowed_languages: SupportedLanguage[];
+  kind: WeekKind;
+  cat: CatSettings | null;
   is_owner: boolean;
   created_at: string;
   questions: TeacherQuestionSummary[];
@@ -141,6 +169,7 @@ export interface TeacherSubmissionItem extends SubmissionScore {
   student_id: number;
   student_name: string;
   student_email: string;
+  roll_no: string | null;
   language: string;
   source_code: string;
   status: string;
@@ -151,11 +180,20 @@ export interface TeacherSubmissionItem extends SubmissionScore {
 export interface StudentWeekSummary {
   id: number;
   lab_id: number;
+  lab_name: string;
   week_number: number;
   title: string;
   instructions: string | null;
   created_at: string;
+  allowed_languages: SupportedLanguage[];
+  hints_enabled: boolean;
+  material_count: number;
+  /** Questions that are open now, and how many of them this student submitted. */
   question_count: number;
+  answered_count: number;
+  max_total: number;
+  /** null when there is nothing to mark yet. */
+  mark: number | null;
 }
 
 export interface StudentQuestionListItem {
@@ -165,6 +203,7 @@ export interface StudentQuestionListItem {
   sequence_number: number;
   submitted: boolean;
   submission_count: number;
+  final_score: number | null;
 }
 
 export interface StudentWeekDetail {
@@ -175,6 +214,8 @@ export interface StudentWeekDetail {
   title: string;
   instructions: string | null;
   created_at: string;
+  allowed_languages: SupportedLanguage[];
+  hints_enabled: boolean;
   questions: StudentQuestionListItem[];
 }
 
@@ -226,6 +267,12 @@ export interface StudentQuestionDetail {
   sequence_number: number;
   question_index: number;
   total_questions: number;
+  allow_copy_paste: boolean;
+  hints_enabled: boolean;
+  allowed_languages: SupportedLanguage[];
+  /** In a CAT no scores are shown, and running code may be off. */
+  is_cat: boolean;
+  allow_run: boolean;
   prev_question_id: number | null;
   next_question_id: number | null;
   sample_test_cases: StudentSampleTestCase[];
@@ -266,6 +313,7 @@ export interface QuestionTest {
   source: 'teacher' | 'generated';
   is_sample: boolean;
   weight: number;
+  award_to_all: boolean;
   job_id: number | null;
   category: TestCategory | null;
   status: 'draft' | 'approved' | 'stale';
@@ -309,4 +357,6 @@ export interface TestSettingsChange {
   id: number;
   is_sample?: boolean;
   weight?: number;
+  /** Give the marks of this test to everyone who submitted. */
+  award_to_all?: boolean;
 }

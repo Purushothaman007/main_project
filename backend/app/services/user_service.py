@@ -14,6 +14,7 @@ def create_user_account(
     email: str,
     password: str,
     role: str,
+    must_change_password: bool = False,
 ) -> User:
     """Create a user with a server-enforced role and unique email."""
     existing = db.execute(
@@ -30,6 +31,7 @@ def create_user_account(
         email=email,
         password_hash=hash_password(password),
         role=role,
+        must_change_password=must_change_password,
     )
     db.add(user)
     try:

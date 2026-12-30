@@ -1,9 +1,23 @@
 import axios from 'axios';
 import {
+  Account,
+  AccountDetail,
+  AccountStatus,
   AdminDashboardResponse,
+  AdminLab,
+  AdminLabDetail,
+  AdminMaterial,
+  AdminSubmission,
+  AdminWeek,
+  ExecutionHealth,
+  ScoringStatus,
+} from '../types/admin';
+import {
   CreateTeacherRequest,
   LoginRequest,
   LoginResponse,
+  Profile,
+  ProfileRequest,
   RegisterRequest,
   User,
 } from '../types/auth';
@@ -18,6 +32,23 @@ import {
   LabTeacher,
   StudentLabItem,
 } from '../types/lab';
+import {
+  CatOverview,
+  ExamStart,
+  ExamState,
+  LeaveKind,
+  MarkChoice,
+  StudentCat,
+} from '../types/cat';
+import {
+  BonusRequest,
+  LabScores,
+  QuestionScore,
+  SubmissionDetail,
+  WeekScores,
+  WeekStatistics,
+} from '../types/scores';
+import { StudentProgress, StudentProgressDetail, TeacherDashboard } from '../types/progress';
 import {
   StudyMaterialAccessMode,
   StudyMaterialAccessResponse,
@@ -44,8 +75,10 @@ import {
   TeacherWeekSummary,
   TestSettingsChange,
   WeekCreateRequest,
+  WeekKind,
   WeekUpsertRequest,
 } from '../types/weeklyLab';
+import { forgetAll } from '../utils/cache';
 
 const TOKEN_STORAGE_KEY = 'coding_lab_access_token';
 
@@ -59,6 +92,23 @@ export const setStoredToken = (token: string): void => {
 
 export const clearStoredToken = (): void => {
   localStorage.removeItem(TOKEN_STORAGE_KEY);
+  forgetAll();
+};
+
+const EXAM_KEY_STORAGE_KEY = 'coding_lab_exam_key';
+let examKey: string | null = null;
+
+/** Identifies this browser, so that a CAT is written in one browser at a time. */
+export const getExamKey = (): string => {
+  examKey ??= localStorage.getItem(EXAM_KEY_STORAGE_KEY);
+  if (!examKey) {
+    // crypto.randomUUID is missing on pages opened over plain http.
+    examKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+      byte.toString(16).padStart(2, '0')
+    ).join('');
+    localStorage.setItem(EXAM_KEY_STORAGE_KEY, examKey);
+  }
+  return examKey;
 };
 
 const api = axios.create({
@@ -74,6 +124,7 @@ api.interceptors.request.use((config) => {
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
+  config.headers['X-Exam-Key'] = getExamKey();
   return config;
 });
 
@@ -116,13 +167,166 @@ export const getMeApi = async (): Promise<User> => {
   return response.data;
 };
 
+export const getProfileApi = async (): Promise<Profile> => {
+  const response = await api.get<Profile>('/api/profile');
+  return response.data;
+};
+
+export const saveProfileApi = async (payload: ProfileRequest): Promise<User> => {
+  const response = await api.put<User>('/api/profile', payload);
+  return response.data;
+};
+
+export const changePasswordApi = async (
+  currentPassword: string,
+  newPassword: string
+): Promise<User> => {
+  const response = await api.post<User>('/api/profile/password', {
+    current_password: currentPassword,
+    new_password: newPassword,
+  });
+  return response.data;
+};
+
+export const searchAccountsApi = async (filters: {
+  q: string;
+  role?: 'teacher' | 'student';
+  status?: AccountStatus;
+  offset: number;
+}): Promise<Account[]> => {
+  const response = await api.get<Account[]>('/api/admin/users', { params: filters });
+  return response.data;
+};
+
+export const getAccountApi = async (userId: number): Promise<AccountDetail> => {
+  const response = await api.get<AccountDetail>(`/api/admin/users/${userId}`);
+  return response.data;
+};
+
+export const changeRoleApi = async (
+  userId: number,
+  role: 'teacher' | 'student'
+): Promise<AccountDetail> => {
+  const response = await api.patch<AccountDetail>(`/api/admin/users/${userId}/role`, { role });
+  return response.data;
+};
+
+export const resetPasswordApi = async (
+  userId: number
+): Promise<{ temporary_password: string }> => {
+  const response = await api.post<{ temporary_password: string }>(
+    `/api/admin/users/${userId}/reset-password`
+  );
+  return response.data;
+};
+
 export const createTeacherApi = async (payload: CreateTeacherRequest): Promise<User> => {
   const response = await api.post<User>('/api/admin/teachers', payload);
   return response.data;
 };
 
+/** Dashboards count submissions per day in the time zone of this browser. */
+const timeZoneParams = () => ({ utc_offset: -new Date().getTimezoneOffset() });
+
 export const getAdminDashboardApi = async (): Promise<AdminDashboardResponse> => {
-  const response = await api.get<AdminDashboardResponse>('/api/admin/dashboard');
+  const response = await api.get<AdminDashboardResponse>('/api/admin/dashboard', {
+    params: timeZoneParams(),
+  });
+  return response.data;
+};
+
+export const getAdminLabsApi = async (): Promise<AdminLab[]> => {
+  const response = await api.get<AdminLab[]>('/api/admin/labs');
+  return response.data;
+};
+
+export const getAdminLabApi = async (labId: number): Promise<AdminLabDetail> => {
+  const response = await api.get<AdminLabDetail>(`/api/admin/labs/${labId}`);
+  return response.data;
+};
+
+export const getAdminWeeksApi = async (filters: {
+  kind?: WeekKind;
+  lab_id?: number;
+}): Promise<AdminWeek[]> => {
+  const response = await api.get<AdminWeek[]>('/api/admin/weeks', { params: filters });
+  return response.data;
+};
+
+export interface SubmissionFilters {
+  scoring?: ScoringStatus;
+  language?: string;
+  q?: string;
+  offset: number;
+}
+
+export const getAdminSubmissionsApi = async (
+  filters: SubmissionFilters
+): Promise<AdminSubmission[]> => {
+  const response = await api.get<AdminSubmission[]>('/api/admin/submissions', { params: filters });
+  return response.data;
+};
+
+export const getAdminMaterialsApi = async (): Promise<AdminMaterial[]> => {
+  const response = await api.get<AdminMaterial[]>('/api/admin/materials');
+  return response.data;
+};
+
+export const getAdminMaterialAccessApi = async (
+  materialId: number
+): Promise<StudyMaterialAccessResponse> => {
+  const response = await api.get<StudyMaterialAccessResponse>(
+    `/api/admin/materials/${materialId}/access`
+  );
+  return response.data;
+};
+
+export const getExecutionHealthApi = async (): Promise<ExecutionHealth> => {
+  const response = await api.get<ExecutionHealth>('/health/execution');
+  return response.data;
+};
+
+// Overview pages of a teacher, over all labs they own or share
+export const getTeacherDashboardApi = async (): Promise<TeacherDashboard> => {
+  const response = await api.get<TeacherDashboard>('/api/teacher/dashboard', {
+    params: timeZoneParams(),
+  });
+  return response.data;
+};
+
+export const getTeacherWeeksApi = async (): Promise<AdminWeek[]> => {
+  const response = await api.get<AdminWeek[]>('/api/teacher/weeks');
+  return response.data;
+};
+
+export const getTeacherStudentsApi = async (): Promise<StudentProgress[]> => {
+  const response = await api.get<StudentProgress[]>('/api/teacher/students');
+  return response.data;
+};
+
+export const getTeacherStudentApi = async (
+  labId: number,
+  studentId: number
+): Promise<StudentProgressDetail> => {
+  const response = await api.get<StudentProgressDetail>(
+    `/api/teacher/labs/${labId}/students/${studentId}`
+  );
+  return response.data;
+};
+
+export const getTeacherSubmissionsApi = async (
+  filters: SubmissionFilters & { lab_id?: number; student_id?: number }
+): Promise<AdminSubmission[]> => {
+  const response = await api.get<AdminSubmission[]>('/api/teacher/submissions', {
+    params: filters,
+  });
+  return response.data;
+};
+
+export const getTeacherMaterialsApi = async (labId?: number): Promise<AdminMaterial[]> => {
+  const response = await api.get<AdminMaterial[]>('/api/teacher/materials', {
+    params: { lab_id: labId },
+  });
   return response.data;
 };
 
@@ -204,6 +408,34 @@ export const getStudentLabDetailApi = async (labId: number): Promise<StudentLabI
   return response.data;
 };
 
+// Overview pages of a student, over all labs they joined
+export const getStudentAssignmentsApi = async (): Promise<StudentWeekSummary[]> => {
+  const response = await api.get<StudentWeekSummary[]>('/api/student/assignments');
+  return response.data;
+};
+
+export const getAllStudentCatsApi = async (): Promise<StudentCat[]> => {
+  const response = await api.get<StudentCat[]>('/api/student/cats');
+  return response.data;
+};
+
+export const getStudentSubmissionsApi = async (
+  offset: number,
+  labId?: number
+): Promise<AdminSubmission[]> => {
+  const response = await api.get<AdminSubmission[]>('/api/student/submissions', {
+    params: { offset, lab_id: labId },
+  });
+  return response.data;
+};
+
+export const getStudentMaterialsApi = async (labId?: number): Promise<AdminMaterial[]> => {
+  const response = await api.get<AdminMaterial[]>('/api/student/materials', {
+    params: { lab_id: labId },
+  });
+  return response.data;
+};
+
 // Code Execution (existing platform endpoint)
 export const executeCodeApi = async (payload: ExecutionRequest): Promise<ExecutionResponse> => {
   const response = await api.post<ExecutionResponse>('/api/v1/execute', payload, {
@@ -219,6 +451,7 @@ export interface HintConversationMessage {
 }
 
 export interface HintApiRequest {
+  question_id: number;
   provider?: 'ollama' | 'gemini' | 'groq';
   language: ExecutionRequest['language'];
   source_code?: string;
@@ -244,8 +477,13 @@ export const requestHintApi = async (payload: HintApiRequest): Promise<HintApiRe
 };
 
 // Teacher Weekly Lab APIs
-export const getTeacherLabWeeksApi = async (labId: number): Promise<TeacherWeekSummary[]> => {
-  const response = await api.get<TeacherWeekSummary[]>(`/api/teacher/labs/${labId}/weeks`);
+export const getTeacherLabWeeksApi = async (
+  labId: number,
+  kind: WeekKind = 'lab'
+): Promise<TeacherWeekSummary[]> => {
+  const response = await api.get<TeacherWeekSummary[]>(`/api/teacher/labs/${labId}/weeks`, {
+    params: { kind },
+  });
   return response.data;
 };
 
@@ -273,6 +511,76 @@ export const updateTeacherWeekApi = async (
   const response = await api.put<TeacherWeekSummary>(
     `/api/teacher/labs/${labId}/weeks/${weekId}`,
     payload
+  );
+  return response.data;
+};
+
+export const publishTeacherWeekApi = async (
+  labId: number,
+  weekId: number,
+  isPublished: boolean
+): Promise<TeacherWeekSummary> => {
+  const response = await api.patch<TeacherWeekSummary>(
+    `/api/teacher/labs/${labId}/weeks/${weekId}/publish`,
+    { is_published: isPublished }
+  );
+  return response.data;
+};
+
+export const getLabScoresApi = async (labId: number): Promise<LabScores> => {
+  const response = await api.get<LabScores>(`/api/teacher/labs/${labId}/scores`);
+  return response.data;
+};
+
+export const getWeekScoresApi = async (labId: number, weekId: number): Promise<WeekScores> => {
+  const response = await api.get<WeekScores>(`/api/teacher/labs/${labId}/weeks/${weekId}/scores`);
+  return response.data;
+};
+
+/** A null score goes back to the best submission. */
+export const setStudentScoreApi = async (
+  labId: number,
+  weekId: number,
+  questionId: number,
+  studentId: number,
+  payload: { score: number | null; reason?: string | null }
+): Promise<QuestionScore> => {
+  const response = await api.put<QuestionScore>(
+    `/api/teacher/labs/${labId}/weeks/${weekId}/questions/${questionId}/scores/${studentId}`,
+    payload
+  );
+  return response.data;
+};
+
+export const addBonusMarksApi = async (
+  labId: number,
+  weekId: number,
+  payload: BonusRequest
+): Promise<{ student_count: number }> => {
+  const response = await api.post<{ student_count: number }>(
+    `/api/teacher/labs/${labId}/weeks/${weekId}/scores/bonus`,
+    payload
+  );
+  return response.data;
+};
+
+export const getWeekStatisticsApi = async (
+  labId: number,
+  weekId: number
+): Promise<WeekStatistics> => {
+  const response = await api.get<WeekStatistics>(
+    `/api/teacher/labs/${labId}/weeks/${weekId}/statistics`
+  );
+  return response.data;
+};
+
+export const getSubmissionDetailApi = async (
+  labId: number,
+  weekId: number,
+  submissionId: number
+): Promise<SubmissionDetail> => {
+  const response = await api.get<SubmissionDetail>(
+    `/api/teacher/labs/${labId}/weeks/${weekId}/submissions/${submissionId}`
   );
   return response.data;
 };
@@ -592,6 +900,7 @@ export const saveStudentDraftKeepalive = (
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
+          'X-Exam-Key': getExamKey(),
         },
         body,
         keepalive: true,
@@ -615,6 +924,118 @@ export const saveStudentSubmissionApi = async (
     `/api/student/labs/${labId}/weeks/${weekId}/questions/${questionId}/submissions`,
     payload
   );
+  return response.data;
+};
+
+// CAT APIs (Student)
+export const getStudentCatsApi = async (labId: number): Promise<StudentCat[]> => {
+  const response = await api.get<StudentCat[]>(`/api/student/labs/${labId}/cats`);
+  return response.data;
+};
+
+export const getStudentCatApi = async (labId: number, catId: number): Promise<StudentCat> => {
+  const response = await api.get<StudentCat>(`/api/student/labs/${labId}/cats/${catId}`);
+  return response.data;
+};
+
+export const startCatApi = async (labId: number, catId: number): Promise<ExamStart> => {
+  const response = await api.post<ExamStart>(`/api/student/labs/${labId}/cats/${catId}/start`, {
+    device_key: getExamKey(),
+  });
+  return response.data;
+};
+
+export const examHeartbeatApi = async (labId: number, catId: number): Promise<ExamState> => {
+  const response = await api.post<ExamState>(
+    `/api/student/labs/${labId}/cats/${catId}/heartbeat`
+  );
+  return response.data;
+};
+
+export const finishCatApi = async (labId: number, catId: number): Promise<ExamState> => {
+  const response = await api.post<ExamState>(`/api/student/labs/${labId}/cats/${catId}/finish`);
+  return response.data;
+};
+
+/**
+ * Reports leaving or returning to the exam screen. Uses keepalive, so it is also sent when
+ * the page closes. Returns null when the server refused it, and throws when it was not reached.
+ */
+export const reportExamScreenApi = async (
+  labId: number,
+  catId: number,
+  report: { kind: LeaveKind; seconds_ago: number } | null
+): Promise<ExamState | null> => {
+  const response = await fetch(
+    `/api/student/labs/${labId}/cats/${catId}/${report ? 'leave' : 'return'}`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getStoredToken() ?? ''}`,
+        'X-Exam-Key': getExamKey(),
+      },
+      body: report ? JSON.stringify(report) : undefined,
+      keepalive: true,
+    }
+  );
+  if (response.status >= 500) throw new Error('The server could not be reached.');
+  return response.ok ? ((await response.json()) as ExamState) : null;
+};
+
+// CAT APIs (Teacher)
+const catPath = (labId: number, weekId: number): string =>
+  `/api/teacher/labs/${labId}/weeks/${weekId}/cat`;
+
+export const getCatOverviewApi = async (labId: number, weekId: number): Promise<CatOverview> => {
+  const response = await api.get<CatOverview>(catPath(labId, weekId));
+  return response.data;
+};
+
+export const stopCatApi = async (labId: number, weekId: number): Promise<CatOverview> => {
+  const response = await api.post<CatOverview>(`${catPath(labId, weekId)}/stop`);
+  return response.data;
+};
+
+/** Without a student, everyone who is writing gets the time. */
+export const giveExtraTimeApi = async (
+  labId: number,
+  weekId: number,
+  payload: { student_id: number | null; minutes: number; reopen: boolean }
+): Promise<CatOverview> => {
+  const response = await api.post<CatOverview>(`${catPath(labId, weekId)}/extra-time`, payload);
+  return response.data;
+};
+
+export const ignoreSwitchApi = async (
+  labId: number,
+  weekId: number,
+  switchId: number,
+  ignored: boolean
+): Promise<CatOverview> => {
+  const response = await api.patch<CatOverview>(
+    `${catPath(labId, weekId)}/switches/${switchId}`,
+    { ignored }
+  );
+  return response.data;
+};
+
+/** A null choice takes the decision back. */
+export const decideCatMarksApi = async (
+  labId: number,
+  weekId: number,
+  payload: { student_ids: number[]; choice: MarkChoice | null; custom_mark?: number }
+): Promise<CatOverview> => {
+  const response = await api.put<CatOverview>(`${catPath(labId, weekId)}/marks`, payload);
+  return response.data;
+};
+
+export const releaseCatMarksApi = async (
+  labId: number,
+  weekId: number,
+  released: boolean
+): Promise<CatOverview> => {
+  const response = await api.put<CatOverview>(`${catPath(labId, weekId)}/release`, { released });
   return response.data;
 };
 

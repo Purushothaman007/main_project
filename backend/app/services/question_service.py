@@ -141,6 +141,7 @@ def fork_version(db: Session, slot: LabQuestion, teacher_id: int) -> Question:
                 status=tc.status,
                 job_id=tc.job_id,
                 weight=tc.weight,
+                award_to_all=tc.award_to_all,
             )
         )
     slot.question_id = new.id
@@ -158,7 +159,7 @@ def fork_if_shared(db: Session, slot: LabQuestion, teacher_id: int) -> Question:
 def change_test_settings(
     db: Session, slot: LabQuestion, changes: dict[int, dict], teacher_id: int
 ) -> Question:
-    """Set is_sample or weight on test cases, given as {test id: {field: value}}."""
+    """Set is_sample, weight or award_to_all on test cases, given as {test id: {field: value}}."""
     keys = {
         tc.id: (tc.source, tc.sequence_number) for tc in get_test_cases(db, slot.question_id)
     }
@@ -352,7 +353,7 @@ def visible_questions_filter(teacher_id: int):
 def attach_questions(
     db: Session, week: LabWeek, question_ids: list[int], teacher_id: int
 ) -> list[LabQuestion]:
-    """Place existing bank questions at the end of a week, as drafts."""
+    """Place existing bank questions at the end of a week, paused unless it is a CAT."""
     ordered_ids = list(dict.fromkeys(question_ids))
     if not ordered_ids:
         return []
@@ -404,7 +405,7 @@ def attach_questions(
             question_id=question.id,
             points=DEFAULT_POINTS if last_points is None else last_points,
             sequence_number=next_seq + offset,
-            is_published=False,
+            is_published=week.kind == "cat",  # the CAT itself opens and closes
         )
         db.add(slot)
         slots.append(slot)

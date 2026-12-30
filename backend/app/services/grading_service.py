@@ -45,13 +45,19 @@ def run_tests(
 ) -> list[str]:
     """Return one outcome per test: "passed", "wrong answer", or why the program failed.
 
+    Tests with award_to_all are not run; their outcome is "awarded".
     An output that differs from the expected one can still pass if the checker accepts it.
     """
+    if all(test.award_to_all for test in tests):
+        return ["awarded"] * len(tests)
     outcomes: list[str] = []
     different: dict[int, answer_checker.Answer] = {}
     try:
         with SandboxSession(language, source_code) as program:
             for index, test in enumerate(tests):
+                if test.award_to_all:
+                    outcomes.append("awarded")
+                    continue
                 input_data = normalize_input(test.input_data)
                 result = program.run(input_data)
                 if not result.ok:
@@ -66,7 +72,7 @@ def run_tests(
                         normalize_output(result.stdout),
                     )
     except CompilationError:
-        return ["compilation error"] * len(tests)
+        return ["awarded" if t.award_to_all else "compilation error" for t in tests]
     if checker and different:
         verdicts = answer_checker.judge(checker, list(different.values()))
         for index, verdict in zip(different, verdicts, strict=True):
@@ -84,7 +90,7 @@ def build_report(
     results = []
     for number, (test, outcome) in enumerate(zip(tests, outcomes, strict=True), start=1):
         points = points_for(test.weight, total_weight, max_score)
-        if outcome == "passed":
+        if outcome in ("passed", "awarded"):
             score += points
         results.append(
             {
@@ -96,7 +102,7 @@ def build_report(
             }
         )
     report = {
-        "passed": outcomes.count("passed"),
+        "passed": outcomes.count("passed") + outcomes.count("awarded"),
         "total": len(tests),
         "results": results,
     }

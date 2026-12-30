@@ -22,6 +22,8 @@ import {
   SupportedLanguage,
   TestCategory,
 } from '../types/weeklyLab';
+import { confirmAction } from './ConfirmDialog';
+import { BackLink } from './PageHeader';
 
 const POLL_INTERVAL_MS = 2000;
 const PREVIEW_LENGTH = 600;
@@ -295,13 +297,18 @@ const AnswerCheckerSection: React.FC<{
   const handleToggle = async (enabled: boolean) => {
     if (enabled) {
       setDraft(CHECKER_TEMPLATE);
-    } else if (
-      saved === null ||
-      (window.confirm('Remove the checker? Answers must then match the expected output exactly.') &&
-        (await onRemove()))
-    ) {
-      setDraft(null);
+      return;
     }
+    if (saved !== null) {
+      const isConfirmed = await confirmAction({
+        title: 'Remove the checker?',
+        message: 'Answers must then match the expected output exactly.',
+        confirmLabel: 'Remove Checker',
+        isDanger: true,
+      });
+      if (!isConfirmed || !(await onRemove())) return;
+    }
+    setDraft(null);
   };
 
   return (
@@ -444,11 +451,7 @@ export const TeacherTestGenerationPage: React.FC<{
   if (!state) {
     return (
       <section className="portal-section">
-        <div className="detail-top-bar">
-          <button type="button" className="link-button" onClick={() => onNavigate(weekPath)}>
-            &larr; Week Details
-          </button>
-        </div>
+        <BackLink onClick={() => onNavigate(`${weekPath}/questions`)}>All questions</BackLink>
         {error ? (
           <div className="alert alert-error" role="alert">
             {error}
@@ -571,11 +574,13 @@ export const TeacherTestGenerationPage: React.FC<{
     );
 
   const handleGenerate = async () => {
-    if (
-      draftCount > 0 &&
-      !window.confirm('Generate again? Test cases you have not approved will be replaced.')
-    ) {
-      return;
+    if (draftCount > 0) {
+      const isConfirmed = await confirmAction({
+        title: 'Generate again?',
+        message: 'Test cases you have not approved will be replaced.',
+        confirmLabel: 'Generate Again',
+      });
+      if (!isConfirmed) return;
     }
     if (!(await saveWeights())) return;
     if (!isCodeSaved && !(await saveCode())) return;
@@ -601,7 +606,12 @@ export const TeacherTestGenerationPage: React.FC<{
         // 400 means only the constraint checker objected, and it can be overruled.
         if (getApiErrorStatus(err) !== 400) throw err;
         const message = extractApiError(err, 'The input breaks the constraints.');
-        if (!window.confirm(`${message}\n\nSave it anyway?`)) return false;
+        const isConfirmed = await confirmAction({
+          title: 'Save it anyway?',
+          message,
+          confirmLabel: 'Save Anyway',
+        });
+        if (!isConfirmed) return false;
         setState(await save(true));
       }
       return true;
@@ -630,13 +640,13 @@ export const TeacherTestGenerationPage: React.FC<{
     const running = state.is_published
       ? ' This question is started, so new submissions will not be tested against them.'
       : '';
-    if (
-      !window.confirm(
-        `Delete all ${tests.length} generated test cases, including approved ones?${samples}${running}`
-      )
-    ) {
-      return;
-    }
+    const isConfirmed = await confirmAction({
+      title: `Delete all ${tests.length} generated test cases?`,
+      message: `Approved ones are deleted too.${samples}${running}`,
+      confirmLabel: 'Delete All',
+      isDanger: true,
+    });
+    if (!isConfirmed) return;
     const deleted = await runAction(
       () => deleteAllGeneratedTestsApi(labId, weekId, questionId),
       'Could not delete the test cases.'
@@ -644,13 +654,19 @@ export const TeacherTestGenerationPage: React.FC<{
     if (deleted) setWeightEdits({});
   };
 
-  const handleDeleteTest = (test: QuestionTest) => {
+  const handleDeleteTest = async (test: QuestionTest) => {
     if (changedWeights.length > 0) {
       setError('Save or undo your weight changes before you delete a test case.');
       return;
     }
-    if (!window.confirm('Delete this test case?')) return;
-    void runAction(
+    const isConfirmed = await confirmAction({
+      title: 'Delete this test case?',
+      message: 'New submissions are no longer checked with it.',
+      confirmLabel: 'Delete Test Case',
+      isDanger: true,
+    });
+    if (!isConfirmed) return;
+    await runAction(
       () => deleteGeneratedTestApi(labId, weekId, questionId, test.id),
       'Could not delete the test case.'
     );
@@ -660,11 +676,7 @@ export const TeacherTestGenerationPage: React.FC<{
 
   return (
     <section className="portal-section">
-      <div className="detail-top-bar">
-        <button type="button" className="link-button" onClick={() => onNavigate(weekPath)}>
-          &larr; Week Details
-        </button>
-      </div>
+      <BackLink onClick={() => onNavigate(`${weekPath}/questions`)}>All questions</BackLink>
 
       <div className="section-header">
         <p className="eyebrow-text">

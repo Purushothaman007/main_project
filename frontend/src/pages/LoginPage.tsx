@@ -101,6 +101,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             Create a student account
           </button>
         </div>
+        <p className="auth-note">Forgot your password? Ask the admin to reset it.</p>
       </div>
     </div>
   );

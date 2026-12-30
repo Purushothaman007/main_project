@@ -37,6 +37,9 @@ class LabResponse(BaseModel):
     owner_name: str = ""
     is_owner: bool = True
     co_teacher_count: int = 0
+    student_count: int = 0
+    assignment_count: int = 0
+    cat_count: int = 0
 
 
 class LabTeacherItem(BaseModel):
@@ -78,6 +81,8 @@ class LabStudentItem(BaseModel):
     id: int
     name: str
     email: str
+    roll_no: str | None = None
+    department: str | None = None
     joined_at: datetime
 
 

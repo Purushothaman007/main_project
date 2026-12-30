@@ -80,6 +80,7 @@ class QuestionTestResponse(BaseModel):
     status: str
     is_sample: bool
     weight: int
+    award_to_all: bool
     job_id: int | None
     sequence_number: int
 
@@ -114,6 +115,8 @@ class TestSettingsChange(BaseModel):
     id: int
     is_sample: bool | None = None
     weight: int | None = Field(default=None, ge=0, le=100)
+    # Give the marks of this test to everyone who submitted.
+    award_to_all: bool | None = None
 
 
 class TestSettingsRequest(BaseModel):

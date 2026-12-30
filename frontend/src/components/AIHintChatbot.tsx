@@ -176,7 +176,7 @@ export const AIHintChatbot: React.FC<AIHintChatbotProps> = ({
   const [draft, setDraft] = useState('');
   const [isResponding, setIsResponding] = useState(false);
 
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const timerRef = useRef<number | null>(null);
 
@@ -185,7 +185,9 @@ export const AIHintChatbot: React.FC<AIHintChatbotProps> = ({
   const canSend = draft.trim().length > 0 && !isResponding;
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    // Only the chat scrolls. scrollIntoView would also move the page on a phone.
+    const box = messagesRef.current;
+    box?.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
   }, [messages.length, isResponding, questionId, isMinimized]);
 
   useEffect(() => {
@@ -371,6 +373,7 @@ export const AIHintChatbot: React.FC<AIHintChatbotProps> = ({
 
       {/* Scrollable chat body */}
       <div
+        ref={messagesRef}
         className="ws-panel-scroll ws-chat-messages"
         role="log"
         aria-live="polite"
@@ -427,7 +430,6 @@ export const AIHintChatbot: React.FC<AIHintChatbotProps> = ({
           </div>
         )}
 
-        <div ref={messagesEndRef} />
       </div>
 
       {/* Input area */}

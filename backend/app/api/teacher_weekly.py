@@ -1,20 +1,26 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import case, func, select
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.api.teacher import _get_accessible_lab, _get_owned_lab
 from app.core.database import get_db
 from app.core.security import require_teacher
+from app.models.cat import CatSettings
 from app.models.code_submission import CodeSubmission
 from app.models.lab import Lab
 from app.models.lab_question import LabQuestion
+from app.models.lab_teacher import LabTeacher
 from app.models.lab_week import LabWeek
 from app.models.question import Question
 from app.models.question_test_case import QuestionTestCase
 from app.models.user import User
+from app.models.user_profile import UserProfile
+from app.schemas.cat import CatSettingsResponse
 from app.schemas.weekly_lab import (
-    QuestionPublishRequest,
+    PublishRequest,
     QuestionUpsertRequest,
     TeacherQuestionDetailResponse,
     TeacherQuestionSummary,
@@ -26,7 +32,7 @@ from app.schemas.weekly_lab import (
     WeekCreateRequest,
     WeekUpsertRequest,
 )
-from app.services import question_service
+from app.services import cat_service, question_service
 
 router = APIRouter(prefix="/api/teacher", tags=["Teacher"])
 
@@ -34,16 +40,29 @@ router = APIRouter(prefix="/api/teacher", tags=["Teacher"])
 def _get_accessible_week(
     db: Session, lab_id: int, week_id: int, teacher_id: int
 ) -> tuple[Lab, LabWeek, bool]:
-    lab, is_owner = _get_accessible_lab(db, lab_id, teacher_id)
-    week = db.execute(
-        select(LabWeek).where(LabWeek.id == week_id, LabWeek.lab_id == lab.id)
-    ).scalar_one_or_none()
+    """The lab, the week and whether the teacher owns the lab, in one trip to the database."""
+    row = db.execute(
+        select(Lab, LabTeacher.id, LabWeek)
+        .outerjoin(
+            LabTeacher,
+            and_(LabTeacher.lab_id == Lab.id, LabTeacher.teacher_id == teacher_id),
+        )
+        .outerjoin(LabWeek, and_(LabWeek.lab_id == Lab.id, LabWeek.id == week_id))
+        .options(joinedload(LabWeek.cat))
+        .where(Lab.id == lab_id)
+    ).one_or_none()
+    lab, shared, week = row or (None, None, None)
+    if lab is None or (lab.teacher_id != teacher_id and shared is None):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Lab not found.",
+        )
     if week is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Week not found.",
         )
-    return lab, week, is_owner
+    return lab, week, lab.teacher_id == teacher_id
 
 
 def _get_owned_week(
@@ -93,6 +112,50 @@ def _get_owned_question(
             detail="Question not found.",
         )
     return lab, week, question
+
+
+def _week_summary(week: LabWeek, question_count: int) -> TeacherWeekSummary:
+    summary = TeacherWeekSummary.model_validate(week)
+    summary.question_count = question_count
+    return summary
+
+
+def _apply_settings(week: LabWeek, payload: WeekUpsertRequest) -> None:
+    if payload.allow_copy_paste is not None:
+        week.allow_copy_paste = payload.allow_copy_paste
+    if payload.hints_enabled is not None:
+        week.hints_enabled = payload.hints_enabled
+    if payload.allowed_languages is not None:
+        week.allowed_languages = payload.allowed_languages
+    if week.kind == "cat":
+        week.hints_enabled = False
+        if payload.cat is not None:
+            values = payload.cat.model_dump()
+            if week.cat is None:
+                week.cat = CatSettings(**values, results_released=False)
+            else:
+                for name, value in values.items():
+                    setattr(week.cat, name, value)
+
+
+def _number_taken(week_kind: str, number: int) -> HTTPException:
+    name = "CAT" if week_kind == "cat" else "Week"
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=f"{name} {number} already exists in this lab.",
+    )
+
+
+def _end_hidden_cat(db: Session, week: LabWeek) -> None:
+    """Unpublishing a CAT submits the code of everyone who is still writing."""
+    if week.kind == "cat" and not week.is_published:
+        cat_service.finish_all(db, week.id, "teacher")
+
+
+def _count_questions(db: Session, week: LabWeek) -> int:
+    return db.execute(
+        select(func.count(LabQuestion.id)).where(LabQuestion.week_id == week.id)
+    ).scalar_one()
 
 
 def _normalize_test_cases(items: list[TestCaseInput]) -> list[tuple[int, TestCaseInput]]:
@@ -176,30 +239,23 @@ def _question_summaries(db: Session, *filters) -> list[TeacherQuestionSummary]:
 @router.get("/labs/{lab_id}/weeks", response_model=list[TeacherWeekSummary])
 def list_lab_weeks(
     lab_id: int,
+    kind: Literal["lab", "cat"] = "lab",
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
     lab, _ = _get_accessible_lab(db, lab_id, current_teacher.id)
+    question_count = (
+        select(func.count(LabQuestion.id))
+        .where(LabQuestion.week_id == LabWeek.id)
+        .scalar_subquery()
+    )
     rows = db.execute(
-        select(LabWeek, func.count(LabQuestion.id).label("question_count"))
-        .outerjoin(LabQuestion, LabQuestion.week_id == LabWeek.id)
-        .where(LabWeek.lab_id == lab.id)
-        .group_by(LabWeek.id)
+        select(LabWeek, question_count)
+        .options(joinedload(LabWeek.cat))
+        .where(LabWeek.lab_id == lab.id, LabWeek.kind == kind)
         .order_by(LabWeek.week_number.asc(), LabWeek.id.asc())
     ).all()
-    return [
-        TeacherWeekSummary(
-            id=week.id,
-            lab_id=week.lab_id,
-            week_number=week.week_number,
-            title=week.title,
-            instructions=week.instructions,
-            is_published=week.is_published,
-            created_at=week.created_at,
-            question_count=question_count,
-        )
-        for week, question_count in rows
-    ]
+    return [_week_summary(week, count) for week, count in rows]
 
 
 @router.post(
@@ -214,13 +270,20 @@ def create_lab_week(
     current_teacher: User = Depends(require_teacher),
 ):
     lab, _ = _get_accessible_lab(db, lab_id, current_teacher.id)
+    if (payload.kind == "cat") != (payload.cat is not None):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="A CAT needs a start time and an end time.",
+        )
     week = LabWeek(
         lab_id=lab.id,
+        kind=payload.kind,
         week_number=payload.week_number,
         title=payload.title,
         instructions=payload.instructions,
         is_published=payload.is_published,
     )
+    _apply_settings(week, payload)
     db.add(week)
     try:
         db.flush()
@@ -231,21 +294,9 @@ def create_lab_week(
         db.refresh(week)
     except IntegrityError:
         db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Week {payload.week_number} already exists in this lab.",
-        )
+        raise _number_taken(payload.kind, payload.week_number)
 
-    return TeacherWeekSummary(
-        id=week.id,
-        lab_id=week.lab_id,
-        week_number=week.week_number,
-        title=week.title,
-        instructions=week.instructions,
-        is_published=week.is_published,
-        created_at=week.created_at,
-        question_count=len(attached),
-    )
+    return _week_summary(week, len(attached))
 
 
 @router.get("/labs/{lab_id}/weeks/{week_id}", response_model=TeacherWeekDetailResponse)
@@ -264,6 +315,11 @@ def get_lab_week_detail(
         title=week.title,
         instructions=week.instructions,
         is_published=week.is_published,
+        allow_copy_paste=week.allow_copy_paste,
+        hints_enabled=week.hints_enabled,
+        allowed_languages=week.allowed_languages,
+        kind=week.kind,
+        cat=CatSettingsResponse.model_validate(week.cat) if week.cat else None,
         is_owner=is_owner,
         created_at=week.created_at,
         questions=_question_summaries(db, LabQuestion.week_id == week.id),
@@ -283,30 +339,33 @@ def update_lab_week(
     week.title = payload.title
     week.instructions = payload.instructions
     week.is_published = payload.is_published
+    _apply_settings(week, payload)
     try:
         db.commit()
         db.refresh(week)
     except IntegrityError:
+        kind = "cat" if payload.cat is not None else "lab"
         db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Week {payload.week_number} already exists in this lab.",
-        )
+        raise _number_taken(kind, payload.week_number)
+    _end_hidden_cat(db, week)
 
-    q_count = db.execute(
-        select(func.count(LabQuestion.id)).where(LabQuestion.week_id == week.id)
-    ).scalar_one()
+    return _week_summary(week, _count_questions(db, week))
 
-    return TeacherWeekSummary(
-        id=week.id,
-        lab_id=week.lab_id,
-        week_number=week.week_number,
-        title=week.title,
-        instructions=week.instructions,
-        is_published=week.is_published,
-        created_at=week.created_at,
-        question_count=q_count,
-    )
+
+@router.patch("/labs/{lab_id}/weeks/{week_id}/publish", response_model=TeacherWeekSummary)
+def toggle_week_publish(
+    lab_id: int,
+    week_id: int,
+    payload: PublishRequest,
+    db: Session = Depends(get_db),
+    current_teacher: User = Depends(require_teacher),
+):
+    _, week, _ = _get_accessible_week(db, lab_id, week_id, current_teacher.id)
+    week.is_published = payload.is_published
+    db.commit()
+    _end_hidden_cat(db, week)
+    db.refresh(week)
+    return _week_summary(week, _count_questions(db, week))
 
 
 @router.delete(
@@ -420,7 +479,7 @@ def toggle_question_publish(
     lab_id: int,
     week_id: int,
     question_id: int,
-    payload: QuestionPublishRequest,
+    payload: PublishRequest,
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
@@ -465,10 +524,11 @@ def list_week_submissions(
     _, week, _ = _get_accessible_week(db, lab_id, week_id, current_teacher.id)
 
     stmt = (
-        select(CodeSubmission, Question.title, User.name, User.email)
+        select(CodeSubmission, Question.title, User.name, User.email, UserProfile.roll_no)
         .join(LabQuestion, LabQuestion.id == CodeSubmission.question_id)
         .join(Question, Question.id == LabQuestion.question_id)
         .join(User, User.id == CodeSubmission.student_id)
+        .outerjoin(UserProfile, UserProfile.user_id == User.id)
         .where(
             LabQuestion.week_id == week.id,
             CodeSubmission.status != "draft",
@@ -491,6 +551,7 @@ def list_week_submissions(
             student_id=sub.student_id,
             student_name=student_name,
             student_email=student_email,
+            roll_no=roll_no,
             language=sub.language,
             source_code=sub.source_code,
             status=sub.status,
@@ -501,5 +562,5 @@ def list_week_submissions(
             grading_report=sub.grading_report,
             submitted_at=sub.submitted_at,
         )
-        for sub, q_title, student_name, student_email in rows
+        for sub, q_title, student_name, student_email, roll_no in rows
     ]

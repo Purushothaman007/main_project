@@ -4,6 +4,7 @@ from app.main import app
 from app.core.config import settings
 
 client = TestClient(app)
+pytestmark = pytest.mark.usefixtures("signed_in")
 
 def test_oversized_source_code():
     big_code = "x = 1\n" + ("# comment\n" * 15000)  # Exceeds 100KB

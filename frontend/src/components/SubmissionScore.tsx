@@ -1,7 +1,7 @@
 import React from 'react';
 import { SubmissionScore } from '../types/weeklyLab';
 
-const formatMarks = (marks: number): string =>
+export const formatMarks = (marks: number): string =>
   marks.toLocaleString(undefined, { maximumFractionDigits: 2 });
 
 export const isBeingGraded = (submission: SubmissionScore): boolean =>
@@ -34,13 +34,13 @@ export const ScoreDetails: React.FC<{ submission: SubmissionScore }> = ({ submis
       </summary>
       <ul>
         {report.results.map((result) => {
-          const passed = result.outcome === 'passed';
+          const passed = result.outcome === 'passed' || result.outcome === 'awarded';
           return (
             <li key={result.number}>
               <span>
                 {result.is_sample ? 'Sample' : 'Hidden'} {result.number}
               </span>
-              <span className={passed ? 'score-passed' : 'score-failed'}>{result.outcome}</span>
+              <span className={passed ? 'score-passed' : 'score-failed'}>{result.outcome === 'awarded' ? 'marks given to all' : result.outcome}</span>
               <span>
                 {formatMarks(passed ? result.points : 0)} / {formatMarks(result.points)}
               </span>

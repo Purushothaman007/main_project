@@ -99,6 +99,21 @@ def get_current_user(
     return user
 
 
+def require_ready_user(current_user: User = Depends(get_current_user)) -> User:
+    """A user who replaced the password an admin set and filled in their details."""
+    if current_user.must_change_password:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Change your password to continue. Reload the page to do that.",
+        )
+    if not current_user.profile_completed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Fill in your details to continue. Reload the page to do that.",
+        )
+    return current_user
+
+
 def require_admin(current_user: User = Depends(get_current_user)) -> User:
     if current_user.role != "admin":
         raise HTTPException(
@@ -108,7 +123,7 @@ def require_admin(current_user: User = Depends(get_current_user)) -> User:
     return current_user
 
 
-def require_teacher(current_user: User = Depends(get_current_user)) -> User:
+def require_teacher(current_user: User = Depends(require_ready_user)) -> User:
     if current_user.role != "teacher":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -117,7 +132,7 @@ def require_teacher(current_user: User = Depends(get_current_user)) -> User:
     return current_user
 
 
-def require_student(current_user: User = Depends(get_current_user)) -> User:
+def require_student(current_user: User = Depends(require_ready_user)) -> User:
     if current_user.role != "student":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

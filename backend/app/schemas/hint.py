@@ -26,6 +26,9 @@ class HintRequest(BaseModel):
         default=None,
         description="Hint provider override; defaults to server HINT_PROVIDER setting",
     )
+    question_id: Optional[int] = Field(
+        default=None, description="The lab question being solved. Required for students"
+    )
     language: str = Field(..., description="python | java | cpp")
     source_code: str = Field(default="", description="Current student code in the editor")
     hint_level: int = Field(default=1, ge=1, le=3, description="1=conceptual 2=algorithmic 3=targeted")

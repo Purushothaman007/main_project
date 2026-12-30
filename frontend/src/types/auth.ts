@@ -5,6 +5,32 @@ export interface User {
   name: string;
   email: string;
   role: UserRole;
+  roll_no: string | null;
+  must_change_password: boolean;
+  profile_completed: boolean;
+}
+
+export interface Profile {
+  name: string;
+  email: string;
+  roll_no: string | null;
+  department: string | null;
+  date_of_birth: string | null;
+  phone: string | null;
+  address: string | null;
+  blood_group: string | null;
+  departments: string[];
+  blood_groups: string[];
+}
+
+export interface ProfileRequest {
+  name: string;
+  roll_no: string | null;
+  department: string;
+  date_of_birth: string;
+  phone: string;
+  address: string;
+  blood_group: string;
 }
 
 export interface LoginRequest {
@@ -28,17 +54,4 @@ export interface CreateTeacherRequest {
   name: string;
   email: string;
   password: string;
-}
-
-export interface RecentTeacherItem {
-  id: number;
-  name: string;
-  email: string;
-  created_at: string;
-}
-
-export interface AdminDashboardResponse {
-  total_teachers: number;
-  total_students: number;
-  recent_teachers: RecentTeacherItem[];
 }

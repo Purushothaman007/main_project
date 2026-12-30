@@ -30,6 +30,7 @@ import {
   isPdfMaterial,
   validateStudyMaterialFile,
 } from '../types/studyMaterial';
+import { confirmAction } from './ConfirmDialog';
 
 interface StudyMaterialsPanelProps {
   mode: 'teacher' | 'student';
@@ -280,13 +281,13 @@ export const StudyMaterialsPanel: React.FC<StudyMaterialsPanelProps> = ({
 
   const handleDelete = async (material: StudyMaterialItem) => {
     if (!isTeacher) return;
-    if (
-      !window.confirm(
-        `Delete study material "${material.title}" (${material.file_name})? This cannot be undone.`
-      )
-    ) {
-      return;
-    }
+    const isConfirmed = await confirmAction({
+      title: `Delete "${material.title}"?`,
+      message: `Students can no longer open the file ${material.file_name}. This cannot be undone.`,
+      confirmLabel: 'Delete File',
+      isDanger: true,
+    });
+    if (!isConfirmed) return;
 
     setActionError(null);
     setActionSuccess(null);

@@ -44,3 +44,5 @@ class QuestionTestCase(Base):
     )
     # Share of the marks: weight / sum of approved weights * question points
     weight: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1", default=1)
+    # Everyone who submitted gets the marks of this test, for example because it is wrong.
+    award_to_all: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false", default=False)

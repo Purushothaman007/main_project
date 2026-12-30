@@ -11,37 +11,26 @@ Design principles:
 """
 
 import re
-import time
-from collections import defaultdict, deque
 from typing import Optional
 
 import httpx
 
 from app.core.config import settings
 from app.core.logging_config import logger
+from app.core.rate_limit import RateLimiter
 from app.schemas.hint import HintRequest, HintResponse
 
 # ---------------------------------------------------------------------------
-# Rate limiter — simple token-bucket per client key (IP address)
+# Rate limiter — per client key (the signed-in user)
 # ---------------------------------------------------------------------------
 
-_RATE_LIMIT_WINDOW_SEC = 60
-_RATE_LIMIT_MAX_CALLS  = 10
-
-_rate_windows: dict = defaultdict(lambda: deque())
+_RATE_LIMIT_MAX_CALLS = 10  # per minute
+_rate_limiter = RateLimiter()
 
 
 def _check_rate_limit(client_key: str) -> bool:
     """Returns True if the request is allowed, False if rate-limited."""
-    now = time.time()
-    window = _rate_windows[client_key]
-    # Evict timestamps outside the window
-    while window and window[0] < now - _RATE_LIMIT_WINDOW_SEC:
-        window.popleft()
-    if len(window) >= _RATE_LIMIT_MAX_CALLS:
-        return False
-    window.append(now)
-    return True
+    return _rate_limiter.allow(client_key, _RATE_LIMIT_MAX_CALLS)
 
 
 # ---------------------------------------------------------------------------

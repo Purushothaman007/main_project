@@ -1,12 +1,13 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import delete, func, select
+from fastapi import APIRouter, Depends, Header, HTTPException, status
+from sqlalchemy import and_, delete, func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.core.database import get_db
 from app.core.security import require_student
+from app.models.cat import CatAttempt
 from app.models.code_submission import CodeSubmission
 from app.models.lab import Lab
 from app.models.lab_enrollment import LabEnrollment
@@ -14,8 +15,9 @@ from app.models.lab_question import LabQuestion
 from app.models.lab_week import LabWeek
 from app.models.question import Question
 from app.models.question_test_case import QuestionTestCase
+from app.models.study_material import StudyMaterial
 from app.models.user import User
-from app.services import grading_service
+from app.services import cat_service, grading_service, score_service
 from app.schemas.weekly_lab import (
     CreateSubmissionRequest,
     SaveDraftRequest,
@@ -29,6 +31,9 @@ from app.schemas.weekly_lab import (
 )
 
 router = APIRouter(prefix="/api/student", tags=["Student"])
+
+# Sent by the browser that is writing a CAT.
+EXAM_KEY = Header(default=None, alias="X-Exam-Key")
 
 
 def _get_enrolled_lab(db: Session, lab_id: int, student_id: int) -> Lab:
@@ -45,17 +50,28 @@ def _get_enrolled_lab(db: Session, lab_id: int, student_id: int) -> Lab:
     return lab
 
 
-def _get_published_week(
-    db: Session, lab_id: int, week_id: int, student_id: int
-) -> tuple[Lab, LabWeek]:
-    lab = _get_enrolled_lab(db, lab_id, student_id)
-    week = db.execute(
-        select(LabWeek).where(
-            LabWeek.id == week_id,
-            LabWeek.lab_id == lab.id,
-            LabWeek.is_published.is_(True),
+def _find_week(db: Session, lab_id: int, week_id: int, student_id: int) -> tuple[Lab, LabWeek]:
+    """A published week or CAT of a lab the student joined, in one trip to the database."""
+    row = db.execute(
+        select(Lab, LabWeek)
+        .join(LabEnrollment, LabEnrollment.lab_id == Lab.id)
+        .outerjoin(
+            LabWeek,
+            and_(
+                LabWeek.lab_id == Lab.id,
+                LabWeek.id == week_id,
+                LabWeek.is_published.is_(True),
+            ),
         )
-    ).scalar_one_or_none()
+        .options(joinedload(LabWeek.cat))
+        .where(Lab.id == lab_id, LabEnrollment.student_id == student_id)
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Lab not found or you are not enrolled in this lab.",
+        )
+    lab, week = row
     if week is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -64,23 +80,118 @@ def _get_published_week(
     return lab, week
 
 
+def _get_published_week(
+    db: Session, lab_id: int, week_id: int, student_id: int
+) -> tuple[Lab, LabWeek]:
+    """A weekly assignment. A CAT has its own pages and is not found here."""
+    lab, week = _find_week(db, lab_id, week_id, student_id)
+    if week.kind != "lab":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Week not found.",
+        )
+    return lab, week
+
+
 def _get_published_question(
-    db: Session, lab_id: int, week_id: int, question_id: int, student_id: int
+    db: Session,
+    lab_id: int,
+    week_id: int,
+    question_id: int,
+    student_id: int,
+    exam_key: str | None,
 ) -> tuple[Lab, LabWeek, LabQuestion]:
-    lab, week = _get_published_week(db, lab_id, week_id, student_id)
-    question = db.execute(
-        select(LabQuestion).where(
+    """The questions of a CAT open only while the student is writing it."""
+    lab, week = _find_week(db, lab_id, week_id, student_id)
+    row = db.execute(
+        # The content is loaded with it, so opening the question needs no extra trip.
+        select(LabQuestion, CatAttempt, Question)
+        .join(Question, Question.id == LabQuestion.question_id)
+        .outerjoin(
+            CatAttempt,
+            and_(
+                CatAttempt.week_id == LabQuestion.week_id, CatAttempt.student_id == student_id
+            ),
+        )
+        .where(
             LabQuestion.id == question_id,
             LabQuestion.week_id == week.id,
             LabQuestion.is_published.is_(True),
         )
-    ).scalar_one_or_none()
-    if question is None:
+    ).one_or_none()
+    if row is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="This question is not available. Your teacher may have paused it.",
         )
+    question, attempt, _ = row
+    if week.kind == "cat":
+        cat_service.require_running(attempt, week.cat, exam_key)
     return lab, week, question
+
+
+def _check_language(week: LabWeek, language: str) -> None:
+    if language not in week.allowed_languages:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Your teacher does not allow this language here.",
+        )
+
+
+def _submission_item(submission: CodeSubmission, week: LabWeek) -> StudentSubmissionItem:
+    item = StudentSubmissionItem.model_validate(submission)
+    if week.kind == "cat":
+        # The score would tell the student which hidden tests pass.
+        item.grading_status = item.score = item.max_score = item.grading_report = None
+    return item
+
+
+def assignment_items(db: Session, student_id: int, *filters) -> list[StudentWeekSummary]:
+    """Published weekly assignments of the labs a student joined, with their own progress."""
+    material_count = (
+        select(func.count(StudyMaterial.id))
+        .where(StudyMaterial.week_id == LabWeek.id)
+        .scalar_subquery()
+    )
+    rows = db.execute(
+        select(LabWeek, Lab.name, material_count)
+        .join(Lab, Lab.id == LabWeek.lab_id)
+        .join(LabEnrollment, LabEnrollment.lab_id == Lab.id)
+        .where(
+            LabEnrollment.student_id == student_id,
+            LabWeek.kind == "lab",
+            LabWeek.is_published.is_(True),
+            *filters,
+        )
+        .order_by(LabWeek.week_number.asc(), LabWeek.id.asc())
+    ).all()
+    result = score_service.week_totals(
+        db, [week for week, _, _ in rows], LabQuestion.is_published.is_(True), student_id
+    )
+
+    def answered_count(week_id: int) -> int:
+        marks = (result.marks.get((student_id, q)) for q in result.points[week_id])
+        return sum(mark is not None and mark.submission_count > 0 for mark in marks)
+
+    return [
+        StudentWeekSummary(
+            id=week.id,
+            lab_id=week.lab_id,
+            lab_name=lab_name,
+            week_number=week.week_number,
+            title=week.title,
+            instructions=week.instructions,
+            created_at=week.created_at,
+            allowed_languages=week.allowed_languages,
+            hints_enabled=week.hints_enabled,
+            material_count=materials,
+            question_count=len(result.points[week.id]),
+            answered_count=answered_count(week.id),
+            max_total=sum(result.points[week.id].values()),
+            mark=result.totals.get((student_id, week.id)),
+        )
+        for week, lab_name, materials in rows
+    ]
 
 
 @router.get("/labs/{lab_id}/weeks", response_model=list[StudentWeekSummary])
@@ -90,39 +201,7 @@ def list_student_lab_weeks(
     current_student: User = Depends(require_student),
 ):
     lab = _get_enrolled_lab(db, lab_id, current_student.id)
-
-    published_q_subq = (
-        select(
-            LabQuestion.week_id,
-            func.count(LabQuestion.id).label("question_count"),
-        )
-        .where(LabQuestion.is_published.is_(True))
-        .group_by(LabQuestion.week_id)
-        .subquery()
-    )
-
-    rows = db.execute(
-        select(
-            LabWeek,
-            func.coalesce(published_q_subq.c.question_count, 0).label("question_count"),
-        )
-        .outerjoin(published_q_subq, published_q_subq.c.week_id == LabWeek.id)
-        .where(LabWeek.lab_id == lab.id, LabWeek.is_published.is_(True))
-        .order_by(LabWeek.week_number.asc(), LabWeek.id.asc())
-    ).all()
-
-    return [
-        StudentWeekSummary(
-            id=week.id,
-            lab_id=week.lab_id,
-            week_number=week.week_number,
-            title=week.title,
-            instructions=week.instructions,
-            created_at=week.created_at,
-            question_count=q_count,
-        )
-        for week, q_count in rows
-    ]
+    return assignment_items(db, current_student.id, LabWeek.lab_id == lab.id)
 
 
 @router.get("/labs/{lab_id}/weeks/{week_id}", response_model=StudentWeekDetailResponse)
@@ -159,6 +238,14 @@ def get_student_week_detail(
         .order_by(LabQuestion.sequence_number.asc(), LabQuestion.id.asc())
     ).all()
 
+    marks = score_service.question_scores(
+        db, {q.id: q.points for q, _, _ in rows}, current_student.id
+    )
+
+    def final_score(question_id: int) -> float | None:
+        mark = marks.get((current_student.id, question_id))
+        return mark.final_score if mark else None
+
     return StudentWeekDetailResponse(
         id=week.id,
         lab_id=week.lab_id,
@@ -167,6 +254,8 @@ def get_student_week_detail(
         title=week.title,
         instructions=week.instructions,
         created_at=week.created_at,
+        allowed_languages=week.allowed_languages,
+        hints_enabled=week.hints_enabled,
         questions=[
             StudentQuestionListItem(
                 id=q.id,
@@ -175,6 +264,7 @@ def get_student_week_detail(
                 sequence_number=q.sequence_number,
                 submitted=sub_count > 0,
                 submission_count=sub_count,
+                final_score=final_score(q.id),
             )
             for q, title, sub_count in rows
         ],
@@ -189,11 +279,12 @@ def get_student_question_detail(
     lab_id: int,
     week_id: int,
     question_id: int,
+    exam_key: str | None = EXAM_KEY,
     db: Session = Depends(get_db),
     current_student: User = Depends(require_student),
 ):
     lab, week, question = _get_published_question(
-        db, lab_id, week_id, question_id, current_student.id
+        db, lab_id, week_id, question_id, current_student.id, exam_key
     )
 
     # Ordered published questions in this week for Question X of Y and Next/Prev links
@@ -220,25 +311,17 @@ def get_student_question_detail(
         .order_by(QuestionTestCase.source.desc(), QuestionTestCase.sequence_number.asc(), QuestionTestCase.id.asc())
     ).scalars().all()
 
-    submissions = db.execute(
+    saved = db.execute(
         select(CodeSubmission)
         .where(
             CodeSubmission.question_id == question.id,
             CodeSubmission.student_id == current_student.id,
-            CodeSubmission.status != "draft",
         )
         .order_by(CodeSubmission.submitted_at.desc(), CodeSubmission.id.desc())
     ).scalars().all()
 
-    drafts = db.execute(
-        select(CodeSubmission)
-        .where(
-            CodeSubmission.question_id == question.id,
-            CodeSubmission.student_id == current_student.id,
-            CodeSubmission.status == "draft",
-        )
-        .order_by(CodeSubmission.submitted_at.desc(), CodeSubmission.id.desc())
-    ).scalars().all()
+    drafts = [row for row in saved if row.status == "draft"]
+    submissions = [row for row in saved if row.status != "draft"]
 
     return StudentQuestionDetailResponse(
         id=question.id,
@@ -258,13 +341,18 @@ def get_student_question_detail(
         sequence_number=question.sequence_number,
         question_index=idx + 1,
         total_questions=len(ordered_q_ids),
+        allow_copy_paste=week.allow_copy_paste,
+        hints_enabled=week.hints_enabled and week.kind == "lab",
+        allowed_languages=week.allowed_languages,
+        is_cat=week.kind == "cat",
+        allow_run=week.cat.allow_run if week.kind == "cat" else True,
         prev_question_id=prev_id,
         next_question_id=next_id,
         sample_test_cases=[
             StudentSampleTestCase.model_validate(tc) for tc in sample_test_cases
         ],
         submissions=[
-            StudentSubmissionItem.model_validate(sub) for sub in submissions
+            _submission_item(sub, week) for sub in submissions
         ],
         drafts=[
             StudentDraftItem(
@@ -288,13 +376,15 @@ def save_student_draft(
     week_id: int,
     question_id: int,
     payload: SaveDraftRequest,
+    exam_key: str | None = EXAM_KEY,
     db: Session = Depends(get_db),
     current_student: User = Depends(require_student),
 ):
     """Upsert the authenticated student's active draft without marking it submitted."""
-    _, _, question = _get_published_question(
-        db, lab_id, week_id, question_id, current_student.id
+    _, week, question = _get_published_question(
+        db, lab_id, week_id, question_id, current_student.id, exam_key
     )
+    _check_language(week, payload.language)
 
     now = datetime.now(timezone.utc)
     draft_stmt = select(CodeSubmission).where(
@@ -357,12 +447,14 @@ def save_student_submission(
     week_id: int,
     question_id: int,
     payload: CreateSubmissionRequest,
+    exam_key: str | None = EXAM_KEY,
     db: Session = Depends(get_db),
     current_student: User = Depends(require_student),
 ):
-    _, _, question = _get_published_question(
-        db, lab_id, week_id, question_id, current_student.id
+    _, week, question = _get_published_question(
+        db, lab_id, week_id, question_id, current_student.id, exam_key
     )
+    _check_language(week, payload.language)
 
     now = datetime.now(timezone.utc)
     submission = CodeSubmission(
@@ -391,4 +483,4 @@ def save_student_submission(
     db.refresh(submission)
     if submission.grading_status == "queued":
         grading_service.worker.enqueue(submission.id)
-    return StudentSubmissionItem.model_validate(submission)
+    return _submission_item(submission, week)

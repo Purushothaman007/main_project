@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 
 client = TestClient(app)
+pytestmark = pytest.mark.usefixtures("signed_in")
 
 def test_cpp_success():
     code = """

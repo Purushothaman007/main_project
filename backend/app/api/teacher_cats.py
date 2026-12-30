@@ -1,0 +1,267 @@
+"""Running a CAT and deciding its final marks, for teachers of the lab."""
+from collections import defaultdict
+from datetime import timedelta
+from decimal import Decimal
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.teacher_scores import _enrolled_ids, _get_week
+from app.core.database import get_db
+from app.core.security import require_teacher
+from app.models.cat import CatAttempt, CatMark, CatSwitch
+from app.models.lab_question import LabQuestion
+from app.models.lab_week import LabWeek
+from app.models.user import User
+from app.schemas.cat import (
+    CatMarksRequest,
+    CatOverview,
+    CatSettingsResponse,
+    CatStudent,
+    CatSwitchItem,
+    ExtraTimeRequest,
+    IgnoreSwitchRequest,
+    ReleaseRequest,
+)
+from app.services import cat_service, score_service
+
+router = APIRouter(prefix="/api/teacher/labs/{lab_id}/weeks/{week_id}/cat", tags=["Teacher"])
+
+
+def _get_cat(week: LabWeek = Depends(_get_week)) -> LabWeek:
+    if week.kind != "cat":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "CAT not found.")
+    return week
+
+
+def _overview(db: Session, week: LabWeek) -> CatOverview:
+    cat_service.close_expired(db, [week.id])
+    settings = week.cat
+    now = cat_service.utc_now()
+    points = dict(
+        db.execute(
+            select(LabQuestion.id, LabQuestion.points).where(
+                LabQuestion.week_id == week.id, LabQuestion.is_published.is_(True)
+            )
+        ).tuples().all()
+    )
+    max_total = sum(points.values())
+    marks = score_service.question_scores(db, points) if points else {}
+    scores = cat_service.totals_by_student(marks, points)
+    decisions = cat_service.decided_marks(db, [week.id])
+
+    attempts: dict[int, CatAttempt] = {}
+    switches: dict[int, list[CatSwitch]] = defaultdict(list)
+    for attempt, switch in db.execute(
+        select(CatAttempt, CatSwitch)
+        .outerjoin(CatSwitch, CatSwitch.attempt_id == CatAttempt.id)
+        .where(CatAttempt.week_id == week.id)
+        .order_by(CatSwitch.left_at, CatSwitch.id)
+    ):
+        attempts[attempt.student_id] = attempt
+        if switch is not None:
+            switches[attempt.student_id].append(switch)
+
+    students = []
+    for student_id, name, email, roll_no, department in score_service.enrolled_students(
+        db, week.lab_id
+    ):
+        attempt = attempts.get(student_id)
+        own_switches = switches[student_id]
+        switch_count = sum(not s.ignored for s in own_switches)
+        percent = cat_service.reduction_percent(settings, switch_count)
+        # A student who handed in nothing has zero marks; an absent one has none.
+        score = scores.get(student_id, 0 if attempt and attempt.finished_at else None)
+        decision = decisions.get((week.id, student_id))
+        row = CatStudent(
+            student_id=student_id,
+            name=name,
+            email=email,
+            roll_no=roll_no,
+            department=department,
+            status="absent",
+            switches=[
+                CatSwitchItem(
+                    id=s.id,
+                    kind=s.kind,
+                    left_at=cat_service.as_utc(s.left_at),
+                    returned_at=cat_service.as_utc(s.returned_at) if s.returned_at else None,
+                    ignored=s.ignored,
+                )
+                for s in own_switches
+            ],
+            switch_count=switch_count,
+            reduction_percent=percent,
+            score=score,
+            reduced_score=(
+                None if score is None else cat_service.reduced_score(score, percent, max_total)
+            ),
+            choice=decision.choice if decision else None,
+            final_mark=cat_service.final_mark(decision, score, percent, max_total),
+        )
+        if attempt is not None:
+            row.started_at = cat_service.as_utc(attempt.started_at)
+            row.finish_reason = attempt.finish_reason
+            if attempt.finished_at is not None:
+                row.status = "finished"
+                row.finished_at = cat_service.as_utc(attempt.finished_at)
+            else:
+                row.status = "active"
+                left = cat_service.deadline(attempt, settings) - now
+                row.seconds_left = max(0, left.total_seconds())
+                last_seen = cat_service.as_utc(attempt.last_seen_at)
+                row.is_disconnected = now - last_seen > cat_service.DISCONNECTED_AFTER
+        students.append(row)
+
+    return CatOverview(
+        settings=CatSettingsResponse.model_validate(settings),
+        state=cat_service.cat_state(settings, now),
+        max_total=max_total,
+        pending_count=score_service.pending_count(db, list(points)),
+        students=students,
+    )
+
+
+@router.get("", response_model=CatOverview)
+def get_cat_overview(week: LabWeek = Depends(_get_cat), db: Session = Depends(get_db)):
+    return _overview(db, week)
+
+
+@router.post("/stop", response_model=CatOverview)
+def stop_cat(week: LabWeek = Depends(_get_cat), db: Session = Depends(get_db)):
+    """Close the CAT now and submit the saved code of everyone who is still writing."""
+    now = cat_service.utc_now()
+    if now <= cat_service.as_utc(week.cat.starts_at):
+        raise HTTPException(status.HTTP_409_CONFLICT, "This CAT has not started yet.")
+    if now < cat_service.as_utc(week.cat.ends_at):
+        week.cat.ends_at = now
+    db.flush()
+    cat_service.finish_all(db, week.id, "teacher")
+    return _overview(db, week)
+
+
+@router.post("/extra-time", response_model=CatOverview)
+def give_extra_time(
+    payload: ExtraTimeRequest, week: LabWeek = Depends(_get_cat), db: Session = Depends(get_db)
+):
+    """Give more time. A submitted CAT of the chosen student opens again."""
+    cat_service.close_expired(db, [week.id])
+    stmt = select(CatAttempt).where(CatAttempt.week_id == week.id).with_for_update()
+    if payload.student_id is not None:
+        stmt = stmt.where(CatAttempt.student_id == payload.student_id)
+    attempts = [
+        attempt
+        for attempt in db.execute(stmt).scalars()
+        if payload.student_id is not None
+        or attempt.finished_at is None
+        or (payload.reopen and attempt.finish_reason in ("time", "teacher"))
+    ]
+    if not attempts:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This student has not started the CAT."
+            if payload.student_id is not None
+            else "No student is writing this CAT now.",
+        )
+    if not week.is_published:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Publish the CAT first.")
+    now = cat_service.utc_now()
+    for attempt in attempts:
+        # Someone who is still writing keeps the time they have left.
+        start = now
+        if attempt.finished_at is None:
+            start = max(now, cat_service.deadline(attempt, week.cat))
+        attempt.extended_until = start + timedelta(minutes=payload.minutes)
+        attempt.finished_at = None
+        attempt.finish_reason = None
+    db.commit()
+    return _overview(db, week)
+
+
+@router.patch("/switches/{switch_id}", response_model=CatOverview)
+def ignore_switch(
+    switch_id: int,
+    payload: IgnoreSwitchRequest,
+    week: LabWeek = Depends(_get_cat),
+    db: Session = Depends(get_db),
+):
+    switch = db.execute(
+        select(CatSwitch)
+        .join(CatAttempt, CatAttempt.id == CatSwitch.attempt_id)
+        .where(CatSwitch.id == switch_id, CatAttempt.week_id == week.id)
+    ).scalar_one_or_none()
+    if switch is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This entry was not found.")
+    switch.ignored = payload.ignored
+    db.commit()
+    return _overview(db, week)
+
+
+@router.put("/marks", response_model=CatOverview)
+def decide_marks(
+    payload: CatMarksRequest,
+    week: LabWeek = Depends(_get_cat),
+    db: Session = Depends(get_db),
+    current_teacher: User = Depends(require_teacher),
+):
+    """Choose the full score, the reduced score or another mark as the final mark."""
+    if set(payload.student_ids) - _enrolled_ids(db, week):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Student is not enrolled in this lab.")
+    if payload.custom_mark is not None:
+        max_total = sum(
+            db.execute(
+                select(LabQuestion.points).where(
+                    LabQuestion.week_id == week.id, LabQuestion.is_published.is_(True)
+                )
+            ).scalars()
+        )
+        if payload.custom_mark > max_total:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, f"The mark cannot be more than {max_total}."
+            )
+    existing = cat_service.decided_marks(db, [week.id])
+    for student_id in set(payload.student_ids):
+        mark = existing.get((week.id, student_id))
+        if payload.choice is None:
+            if mark is not None:
+                db.delete(mark)
+            continue
+        if mark is None:
+            mark = CatMark(week_id=week.id, student_id=student_id)
+            db.add(mark)
+        mark.choice = payload.choice
+        mark.custom_mark = (
+            None if payload.custom_mark is None else Decimal(str(round(payload.custom_mark, 2)))
+        )
+        mark.decided_by = current_teacher.id
+    db.commit()
+    return _overview(db, week)
+
+
+@router.put("/release", response_model=CatOverview)
+def release_marks(
+    payload: ReleaseRequest, week: LabWeek = Depends(_get_cat), db: Session = Depends(get_db)
+):
+    """Show the final marks to students, or hide them again."""
+    if payload.released:
+        overview = _overview(db, week)
+        writing = sum(s.status == "active" for s in overview.students)
+        undecided = sum(
+            s.status == "finished" and s.final_mark is None for s in overview.students
+        )
+        if writing or overview.state != "closed":
+            raise HTTPException(status.HTTP_409_CONFLICT, "Wait until the CAT is over.")
+        if overview.pending_count:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "Some code is still being scored. Try again soon."
+            )
+        if undecided:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Decide the final mark of {undecided} more "
+                f"{'student' if undecided == 1 else 'students'} first.",
+            )
+    week.cat.results_released = payload.released
+    db.commit()
+    return _overview(db, week)

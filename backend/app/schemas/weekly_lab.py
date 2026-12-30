@@ -1,7 +1,11 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.schemas.cat import CatSettingsRequest, CatSettingsResponse
+
+Language = Literal["python", "java", "cpp"]
 
 
 def _clean_optional_text(value: str | None) -> str | None:
@@ -20,13 +24,20 @@ class WeekUpsertRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=150)
     instructions: str | None = Field(default=None, max_length=10000)
     is_published: bool = Field(default=False)
+    # None keeps the current setting. New weeks start with copy and paste off, hints on
+    # and every language.
+    allow_copy_paste: bool | None = None
+    hints_enabled: bool | None = None
+    allowed_languages: list[Language] | None = Field(default=None, min_length=1)
+    # Only for a CAT.
+    cat: CatSettingsRequest | None = None
 
     @field_validator("title")
     @classmethod
     def clean_title(cls, value: str) -> str:
         cleaned = value.strip()
         if not cleaned:
-            raise ValueError("Week title is required.")
+            raise ValueError("Title is required.")
         return cleaned
 
     @field_validator("instructions")
@@ -34,8 +45,14 @@ class WeekUpsertRequest(BaseModel):
     def clean_instructions(cls, value: str | None) -> str | None:
         return _clean_optional_text(value)
 
+    @field_validator("allowed_languages")
+    @classmethod
+    def clean_languages(cls, value: list[str] | None) -> list[str] | None:
+        return list(dict.fromkeys(value)) if value else value
+
 
 class WeekCreateRequest(WeekUpsertRequest):
+    kind: Literal["lab", "cat"] = "lab"
     # Existing bank questions to place in the new week, in order.
     question_ids: list[int] = Field(default_factory=list, max_length=100)
 
@@ -49,6 +66,11 @@ class TeacherWeekSummary(BaseModel):
     title: str
     instructions: str | None
     is_published: bool
+    allow_copy_paste: bool
+    hints_enabled: bool
+    allowed_languages: list[str]
+    kind: str
+    cat: CatSettingsResponse | None = None
     created_at: datetime
     question_count: int = 0
 
@@ -79,6 +101,11 @@ class TeacherWeekDetailResponse(BaseModel):
     title: str
     instructions: str | None
     is_published: bool
+    allow_copy_paste: bool
+    hints_enabled: bool
+    allowed_languages: list[str]
+    kind: str
+    cat: CatSettingsResponse | None = None
     is_owner: bool = True
     created_at: datetime
     questions: list[TeacherQuestionSummary]
@@ -144,7 +171,7 @@ class QuestionUpsertRequest(BaseModel):
         return _clean_optional_text(value)
 
 
-class QuestionPublishRequest(BaseModel):
+class PublishRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     is_published: bool
@@ -179,6 +206,7 @@ class TeacherSubmissionItem(BaseModel):
     student_id: int
     student_name: str
     student_email: str
+    roll_no: str | None = None
     language: str
     source_code: str
     status: str
@@ -195,11 +223,20 @@ class TeacherSubmissionItem(BaseModel):
 class StudentWeekSummary(BaseModel):
     id: int
     lab_id: int
+    lab_name: str
     week_number: int
     title: str
     instructions: str | None
     created_at: datetime
-    question_count: int = 0
+    allowed_languages: list[str]
+    hints_enabled: bool
+    material_count: int
+    # Questions that are open now, and how many of them this student submitted.
+    question_count: int
+    answered_count: int
+    max_total: int
+    # None when there is nothing to mark yet.
+    mark: float | None
 
 
 class StudentQuestionListItem(BaseModel):
@@ -209,6 +246,8 @@ class StudentQuestionListItem(BaseModel):
     sequence_number: int
     submitted: bool
     submission_count: int
+    # The best submission with any change the teacher made.
+    final_score: float | None = None
 
 
 class StudentWeekDetailResponse(BaseModel):
@@ -219,6 +258,8 @@ class StudentWeekDetailResponse(BaseModel):
     title: str
     instructions: str | None
     created_at: datetime
+    allowed_languages: list[str]
+    hints_enabled: bool
     questions: list[StudentQuestionListItem]
 
 
@@ -290,6 +331,12 @@ class StudentQuestionDetailResponse(BaseModel):
     sequence_number: int
     question_index: int
     total_questions: int
+    allow_copy_paste: bool
+    hints_enabled: bool
+    allowed_languages: list[str]
+    # In a CAT the student sees no scores, and running code may be off.
+    is_cat: bool = False
+    allow_run: bool = True
     prev_question_id: int | None
     next_question_id: int | None
     sample_test_cases: list[StudentSampleTestCase]

@@ -101,6 +101,60 @@ Open `http://localhost:3000` in your browser.
 
 ---
 
+## Profiles, Week Settings & Marks
+
+### Setup
+
+Run `backend/migrations/006_profiles_week_settings_marks.sql` after `005`, **before** starting this
+version of the backend. Signing in fails without it. Then run `backend/migrations/007_cat_and_languages.sql`
+(allowed languages and CATs); weeks do not load without it.
+
+### How it works
+
+- **First sign-in:** students and teachers fill in their details once (roll number for students only).
+  Teachers created by an admin first replace the password the admin gave them.
+  The server refuses everything else until this is done.
+- **Forgotten passwords:** an admin resets them on the **Accounts** page. The new password is temporary and shown
+  once.
+- **Running code:** needs an account, and each person can run code 20 times a minute (`EXECUTIONS_PER_MINUTE` in
+  `backend/.env`).
+- **Lab scores:** the lab's **Scores** tab lists each student's total per week, with a CSV download. A draft week is
+  included once it has marks.
+- **Week settings:** copy and paste is off, AI hints are on and all languages are allowed by default. The copy and paste block runs in
+  the browser, so it discourages copying but cannot fully prevent it.
+- **Marks:** `final mark = (mark set by a teacher, or else the best submission) + added marks`, kept between
+  0 and the question's points.
+- **Wrong test case:** in **Scores**, everyone who submitted can be given the marks of one test case. It is no
+  longer run, and all submissions are scored again.
+
+---
+
+## CAT Exams
+
+Teachers create a CAT in the lab's **CAT** tab, with the same questions and test cases as a week.
+
+- **Time:** a CAT opens between its start and end time while it is published. The teacher can change the times,
+  stop it, give one student or everyone more time, or open it again. The server keeps the time.
+- **Exam screen:** full screen, no AI hints, one browser per student. Leaving full screen, switching tab or
+  window, and closing or reloading the page count as switches. Losing focus for under 2 seconds does not.
+- **Reductions:** set per CAT: free switches, then a percentage of the **total** marks for each further switch.
+  One more switch than the list submits the CAT.
+- **Submitting:** code is saved while the student writes. When the CAT ends, the last saved code of each question
+  is submitted.
+- **Final marks:** in **Students & Final Marks** the teacher chooses the full score, the reduced score or another
+  mark, can ignore unfair switches, and then releases the marks. Students see no scores before that.
+- **Limits:** a web page cannot fully block Alt+Tab, a second device or a changed browser. Keep an invigilator in
+  the room.
+
+---
+
+## Speed
+
+Most of the waiting time is the distance to the database: every query is one trip. Create the Supabase project in
+the region closest to the backend (Mumbai, `ap-south-1`, for India).
+
+---
+
 ## Question Bank & Test Case Generation
 
 Teachers can reuse questions across weeks and generate hidden test cases from their own solution.
@@ -241,12 +295,54 @@ Requires an `admin` bearer token (`Authorization: Bearer <admin_token>`). Create
 }
 ```
 
+### Admin pages
+
+All of these need an `admin` token and work on the existing tables; there is no migration for them.
+
+| Endpoint | Used by |
+|---|---|
+| `GET /api/admin/dashboard?utc_offset=330` | Dashboard, Evaluation. Counts per day use the given time zone (minutes ahead of UTC) |
+| `GET /api/admin/users?q=&role=&status=&offset=` | Accounts, 50 at a time |
+| `GET /api/admin/users/{id}` | Account details |
+| `PATCH /api/admin/users/{id}/role` | Student to teacher or back, only while the account has no labs, code or CATs |
+| `POST /api/admin/users/{id}/reset-password` | Temporary password |
+| `GET /api/admin/labs`, `GET /api/admin/labs/{id}` | Labs, with teachers and enrolled students |
+| `GET /api/admin/weeks?kind=lab\|cat&lab_id=` | Assignments, CATs, lab page |
+| `GET /api/admin/submissions?scoring=&language=&q=&offset=` | Evaluation, 50 at a time |
+| `GET /api/admin/materials`, `GET /api/admin/materials/{id}/access` | Study Materials |
+
+- A lab is **active** when a student joined or submitted code in the last 30 days.
+- Test cases, student code and personal details (phone, address, date of birth, blood group) are not sent to
+  the admin pages.
+
+### Teacher and student overview pages
+
+These lists cover all labs of the person who is signed in: the labs a teacher owns or shares, or the labs a
+student joined. They use the existing tables; there is no migration for them.
+
+| Endpoint | Used by |
+|---|---|
+| `GET /api/teacher/dashboard?utc_offset=330` | Teacher dashboard |
+| `GET /api/teacher/weeks` | Teacher dashboard, Assignments, CATs |
+| `GET /api/teacher/students` | Students: completed work and marks, one row per student and lab |
+| `GET /api/teacher/labs/{lab_id}/students/{student_id}` | One student: every assignment and CAT |
+| `GET /api/teacher/submissions?scoring=&language=&q=&lab_id=&student_id=&offset=` | Submissions, 50 at a time |
+| `GET /api/teacher/materials?lab_id=` | Study Materials |
+| `GET /api/student/assignments`, `GET /api/student/cats` | Student dashboard, Assignments, CATs, My Progress |
+| `GET /api/student/submissions?lab_id=&offset=` | Student dashboard, My Progress, 50 at a time |
+| `GET /api/student/materials?lab_id=` | Study Materials |
+
+- An assignment is **completed** when the student submitted every question that counts. A question counts while
+  students can see it, and also later when somebody submitted it, so closing a week keeps the teacher's numbers.
+- Students only get published weeks and questions. The mark of a CAT is sent after the teacher releases it, and
+  the code of a CAT is left out of the submission history because its score would tell which hidden tests pass.
+
 ---
 
 ## API Documentation
 
 ### `POST /api/v1/execute`
-Submits code for containerized execution.
+Submits code for containerized execution. Requires a bearer token.
 
 **Request Body:**
 ```json

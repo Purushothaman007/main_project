@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 
 client = TestClient(app)
+pytestmark = pytest.mark.usefixtures("signed_in")
 docker_client = docker.from_env()
 
 def test_container_network_isolation():

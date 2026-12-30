@@ -106,6 +106,34 @@ def test_migration_moves_data_and_is_idempotent(pg):
     assert pg.execute("SELECT DISTINCT weight FROM question_test_cases").fetchall() == [(1,)]
     assert pg.execute("SELECT grading_status, score FROM code_submissions").fetchone() == (None, None)
 
+    # 006 adds profiles, week settings and marks.
+    marks = MIGRATION.with_name("006_profiles_week_settings_marks.sql").read_text(encoding="utf-8")
+    pg.execute(marks)
+    pg.execute(marks)
+    assert pg.execute("SELECT must_change_password FROM users").fetchall() == [(False,)]
+    assert pg.execute("SELECT allow_copy_paste, hints_enabled FROM lab_weeks").fetchall() == [
+        (False, True)
+    ]
+    assert pg.execute("SELECT DISTINCT award_to_all FROM question_test_cases").fetchall() == [
+        (False,)
+    ]
+
+    # 007 adds languages and CATs. Weeks and CATs are numbered separately.
+    pg.execute(
+        "ALTER TABLE lab_weeks ADD week_number INT NOT NULL DEFAULT 1, "
+        "ADD CONSTRAINT uq_lab_weeks_lab_week UNIQUE (lab_id, week_number); "
+        "ALTER TABLE code_submissions ADD question_id BIGINT"
+    )
+    cats = MIGRATION.with_name("007_cat_and_languages.sql").read_text(encoding="utf-8")
+    pg.execute(cats)
+    pg.execute(cats)
+    assert pg.execute("SELECT kind, allowed_languages FROM lab_weeks").fetchall() == [
+        ("lab", ["python", "java", "cpp"])
+    ]
+    pg.execute("INSERT INTO lab_weeks (lab_id, week_number, kind) VALUES (1, 1, 'cat')")
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        pg.execute("INSERT INTO lab_weeks (lab_id, week_number, kind) VALUES (1, 1, 'cat')")
+
     # Removing a question from a week keeps the bank question and its tests.
     pg.execute("DELETE FROM lab_questions WHERE id = 1")
     assert pg.execute(

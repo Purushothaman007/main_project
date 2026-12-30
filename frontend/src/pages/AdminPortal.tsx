@@ -1,29 +1,72 @@
-import React, { useCallback, useEffect, useState } from 'react';
 import {
-  createTeacherApi,
-  extractApiError,
-  getAdminDashboardApi,
-} from '../api/client';
-import { PortalLayout, PortalNavItem } from '../components/PortalLayout';
-import { AdminDashboardResponse, User } from '../types/auth';
+  BookOpen,
+  ClipboardList,
+  FlaskConical,
+  Gauge,
+  LayoutDashboard,
+  LucideIcon,
+  Timer,
+  Users,
+} from 'lucide-react';
+import React, { useState } from 'react';
+import { createTeacherApi, extractApiError } from '../api/client';
+import { AdminAccounts } from '../components/AdminAccounts';
+import { AdminDashboard } from '../components/AdminDashboard';
+import { AdminEvaluation } from '../components/AdminEvaluation';
+import { AdminLabPage, AdminLabs } from '../components/AdminLabs';
+import { AdminWeeks } from '../components/AdminWeeks';
+import { MaterialsPage } from '../components/MaterialList';
+import { PortalLayout, PortalSidebar } from '../components/PortalLayout';
+import { ScoringStatus } from '../types/admin';
+import { User } from '../types/auth';
+import { ProfilePage } from './ProfilePage';
 
 interface AdminPortalProps {
   user: User;
   currentPath: string;
   onNavigate: (path: string) => void;
   onLogout: () => void;
+  onUserChange: (user: User) => void;
 }
 
-const formatCreatedDate = (isoString: string): string => {
-  const date = new Date(isoString);
-  if (Number.isNaN(date.getTime())) {
-    return isoString;
+const PAGES: { path: string; label: string; icon: LucideIcon }[] = [
+  { path: '/admin', label: 'Dashboard', icon: LayoutDashboard },
+  { path: '/admin/accounts', label: 'Accounts', icon: Users },
+  { path: '/admin/labs', label: 'Labs', icon: FlaskConical },
+  { path: '/admin/assignments', label: 'Assignments', icon: ClipboardList },
+  { path: '/admin/cats', label: 'CATs', icon: Timer },
+  { path: '/admin/evaluation', label: 'Evaluation', icon: Gauge },
+  { path: '/admin/materials', label: 'Study Materials', icon: BookOpen },
+];
+
+/** The page for a path. Add Teacher and the profile stay in the portal itself. */
+const AdminPage: React.FC<{ path: string; onNavigate: (path: string) => void }> = ({
+  path,
+  onNavigate,
+}) => {
+  const [, , page, detail] = path.split('/');
+  switch (page) {
+    case 'accounts':
+      return <AdminAccounts onNavigate={onNavigate} />;
+    case 'labs':
+      return detail ? (
+        <AdminLabPage key={detail} labId={Number(detail)} onNavigate={onNavigate} />
+      ) : (
+        <AdminLabs onNavigate={onNavigate} />
+      );
+    case 'assignments':
+      return <AdminWeeks key="lab" kind="lab" onNavigate={onNavigate} />;
+    case 'cats':
+      return <AdminWeeks key="cat" kind="cat" onNavigate={onNavigate} />;
+    case 'evaluation':
+      return (
+        <AdminEvaluation scoring={(detail as ScoringStatus) ?? null} onNavigate={onNavigate} />
+      );
+    case 'materials':
+      return <MaterialsPage area="admin" onNavigate={onNavigate} />;
+    default:
+      return <AdminDashboard onNavigate={onNavigate} />;
   }
-  return date.toLocaleDateString(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  });
 };
 
 export const AdminPortal: React.FC<AdminPortalProps> = ({
@@ -31,12 +74,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   currentPath,
   onNavigate,
   onLogout,
+  onUserChange,
 }) => {
+  const isProfilePage = currentPath === '/profile';
   const isAddTeacherPage = currentPath === '/admin/teachers';
-
-  const [dashboard, setDashboard] = useState<AdminDashboardResponse | null>(null);
-  const [isLoadingDashboard, setIsLoadingDashboard] = useState(true);
-  const [dashboardError, setDashboardError] = useState<string | null>(null);
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -44,27 +85,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [createdTeacher, setCreatedTeacher] = useState<User | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-
-  const loadDashboard = useCallback(async () => {
-    setIsLoadingDashboard(true);
-    setDashboardError(null);
-    try {
-      const data = await getAdminDashboardApi();
-      setDashboard(data);
-    } catch (err) {
-      setDashboardError(
-        extractApiError(err, 'Unable to load dashboard summary.')
-      );
-    } finally {
-      setIsLoadingDashboard(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!isAddTeacherPage) {
-      loadDashboard();
-    }
-  }, [isAddTeacherPage, loadDashboard]);
 
   const handleCreateTeacher = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -89,97 +109,43 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   };
 
-  const navItems: PortalNavItem[] = [
-    {
-      label: 'Dashboard',
-      active: !isAddTeacherPage,
-      onClick: () => onNavigate('/admin'),
-    },
-    {
-      label: 'Add Teacher',
-      active: isAddTeacherPage,
+  const sidebar: PortalSidebar = {
+    action: {
+      label: '+ Add Teacher',
       onClick: () => {
         setError(null);
         setCreatedTeacher(null);
         onNavigate('/admin/teachers');
       },
     },
-  ];
+    links: PAGES.map(({ path, label, icon }) => ({
+      label,
+      icon,
+      active: currentPath === path || (path !== '/admin' && currentPath.startsWith(`${path}/`)),
+      onClick: () => onNavigate(path),
+    })),
+  };
 
   return (
     <PortalLayout
       title="Admin Portal"
       user={user}
       onLogout={onLogout}
-      navItems={navItems}
+      onHome={() => onNavigate('/admin')}
+      onProfile={() => onNavigate('/profile')}
+      sidebar={sidebar}
     >
-      {!isAddTeacherPage ? (
-        <section className="portal-section">
-          <div className="section-header">
-            <h1>Dashboard</h1>
-            <p>Current faculty and student accounts registered in the system.</p>
-          </div>
-
-          {dashboardError && (
-            <div className="alert alert-error" role="alert">
-              {dashboardError}
-            </div>
-          )}
-
-          {isLoadingDashboard ? (
-            <p className="loading-text">Loading dashboard...</p>
-          ) : dashboard ? (
-            <>
-              <div className="stats-grid">
-                <div className="stat-box">
-                  <span className="stat-label">Total Teachers</span>
-                  <span className="stat-value">{dashboard.total_teachers}</span>
-                </div>
-                <div className="stat-box">
-                  <span className="stat-label">Total Students</span>
-                  <span className="stat-value">{dashboard.total_students}</span>
-                </div>
-              </div>
-
-              <div className="subsection">
-                <h2 className="subsection-title">Recently Added Teachers</h2>
-                {dashboard.recent_teachers.length === 0 ? (
-                  <p className="muted-text">
-                    No teacher accounts have been created yet.
-                  </p>
-                ) : (
-                  <div className="table-wrap">
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>Name</th>
-                          <th>Email</th>
-                          <th>Created</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {dashboard.recent_teachers.map((teacher) => (
-                          <tr key={teacher.id}>
-                            <td>{teacher.name}</td>
-                            <td>{teacher.email}</td>
-                            <td>{formatCreatedDate(teacher.created_at)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            </>
-          ) : null}
-        </section>
+      {isProfilePage ? (
+        <ProfilePage user={user} onSaved={onUserChange} />
+      ) : !isAddTeacherPage ? (
+        <AdminPage path={currentPath} onNavigate={onNavigate} />
       ) : (
         <section className="portal-section">
           <div className="section-header">
             <h1>Add Teacher</h1>
             <p>
-              Provision a faculty account with an initial password. Teachers can
-              sign in immediately on the shared login page.
+              Give the teacher this email and password. At the first sign-in they
+              choose their own password and fill in their details.
             </p>
           </div>
 

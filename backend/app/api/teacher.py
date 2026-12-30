@@ -40,6 +40,12 @@ _JOIN_CODE_LENGTH = 6
 _MAX_JOIN_CODE_ATTEMPTS = 10
 
 
+def teacher_lab_ids(teacher_id: int):
+    """Selects the labs a teacher created or shares, for use in other queries."""
+    shared = select(LabTeacher.lab_id).where(LabTeacher.teacher_id == teacher_id)
+    return select(Lab.id).where(or_(Lab.teacher_id == teacher_id, Lab.id.in_(shared)))
+
+
 def _generate_join_code() -> str:
     return "".join(secrets.choice(_JOIN_CODE_ALPHABET) for _ in range(_JOIN_CODE_LENGTH))
 
@@ -87,20 +93,28 @@ def _build_lab_responses(
     if not labs:
         return []
 
-    lab_ids = [lab.id for lab in labs]
-    owner_ids = list({lab.teacher_id for lab in labs})
+    def count(model, *conditions):
+        return (
+            select(func.count(model.id))
+            .where(model.lab_id == Lab.id, *conditions)
+            .scalar_subquery()
+        )
 
-    owner_rows = db.execute(
-        select(User.id, User.name).where(User.id.in_(owner_ids))
-    ).all()
-    owner_names = {uid: name for uid, name in owner_rows}
-
-    count_rows = db.execute(
-        select(LabTeacher.lab_id, func.count(LabTeacher.id))
-        .where(LabTeacher.lab_id.in_(lab_ids))
-        .group_by(LabTeacher.lab_id)
-    ).all()
-    co_teacher_counts = {lid: count for lid, count in count_rows}
+    details = {
+        row.id: row
+        for row in db.execute(
+            select(
+                Lab.id,
+                User.name.label("owner_name"),
+                count(LabTeacher).label("co_teacher_count"),
+                count(LabEnrollment).label("student_count"),
+                count(LabWeek, LabWeek.kind == "lab").label("assignment_count"),
+                count(LabWeek, LabWeek.kind == "cat").label("cat_count"),
+            )
+            .join(User, User.id == Lab.teacher_id)
+            .where(Lab.id.in_([lab.id for lab in labs]))
+        )
+    }
 
     return [
         LabResponse(
@@ -110,9 +124,12 @@ def _build_lab_responses(
             join_code=lab.join_code,
             created_at=lab.created_at,
             teacher_id=lab.teacher_id,
-            owner_name=owner_names.get(lab.teacher_id, ""),
+            owner_name=details[lab.id].owner_name,
             is_owner=(lab.teacher_id == current_teacher_id),
-            co_teacher_count=co_teacher_counts.get(lab.id, 0),
+            co_teacher_count=details[lab.id].co_teacher_count,
+            student_count=details[lab.id].student_count,
+            assignment_count=details[lab.id].assignment_count,
+            cat_count=details[lab.id].cat_count,
         )
         for lab in labs
     ]
@@ -160,17 +177,9 @@ def list_my_labs(
     db: Session = Depends(get_db),
     current_teacher: User = Depends(require_teacher),
 ):
-    shared_lab_ids_subq = select(LabTeacher.lab_id).where(
-        LabTeacher.teacher_id == current_teacher.id
-    )
     labs = db.execute(
         select(Lab)
-        .where(
-            or_(
-                Lab.teacher_id == current_teacher.id,
-                Lab.id.in_(shared_lab_ids_subq),
-            )
-        )
+        .where(Lab.id.in_(teacher_lab_ids(current_teacher.id)))
         .order_by(Lab.created_at.desc(), Lab.id.desc())
     ).scalars().all()
     return _build_lab_responses(db, list(labs), current_teacher.id)
@@ -405,6 +414,8 @@ def list_lab_students(
             id=student.id,
             name=student.name,
             email=student.email,
+            roll_no=student.roll_no,
+            department=student.profile.department if student.profile else None,
             joined_at=enrollment.joined_at,
         )
         for enrollment, student in rows

@@ -8,6 +8,9 @@ export interface Lab {
   owner_name: string;
   is_owner: boolean;
   co_teacher_count: number;
+  student_count: number;
+  assignment_count: number;
+  cat_count: number;
 }
 
 export interface LabTeacher {
@@ -38,6 +41,8 @@ export interface LabStudent {
   id: number;
   name: string;
   email: string;
+  roll_no: string | null;
+  department: string | null;
   joined_at: string;
 }
 

@@ -14,7 +14,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   executeCodeApi,
   extractApiError,
-  getStudentLabWeeksApi,
   getStudentQuestionDetailApi,
   getStudentWeekDetailApi,
   requestHintApi,
@@ -24,20 +23,22 @@ import {
 } from '../api/client';
 import {
   ExecutionResponse,
+  LANGUAGE_NAMES,
   StudentQuestionDetail,
   StudentSubmissionItem,
   StudentWeekDetail,
-  StudentWeekSummary,
+  SUPPORTED_LANGUAGES,
   SupportedLanguage,
 } from '../types/weeklyLab';
+import { recall, remember } from '../utils/cache';
 import { AIHintChatbot, HintRequestPayload } from './AIHintChatbot';
+import { BackLink } from './PageHeader';
 import { PanelResizeHandle } from './PanelResizeHandle';
-import { isBeingGraded } from './SubmissionScore';
+import { formatMarks, isBeingGraded } from './SubmissionScore';
 import { QuestionDescriptionPanel } from './QuestionDescriptionPanel';
 import { StudyMaterialsPanel } from './StudyMaterialsPanel';
 
 const AUTOSAVE_DEBOUNCE_MS = 5000;
-const SUPPORTED_LANGUAGES: SupportedLanguage[] = ['python', 'java', 'cpp'];
 
 type DraftSaveStatus = 'idle' | 'unsaved' | 'saving' | 'saved' | 'error';
 
@@ -188,102 +189,38 @@ const applyWeeklyAssignmentEditorRestrictions: OnMount = (editor, monaco) => {
   });
 };
 
-// 1. Published weeks list inside Student Lab Details
-export const StudentLabWeeksTab: React.FC<{
-  labId: number;
-  onNavigate: (path: string) => void;
-}> = ({ labId, onNavigate }) => {
-  const [weeks, setWeeks] = useState<StudentWeekSummary[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+const STUDENT_WEEK_TABS = {
+  instructions: 'Instructions',
+  materials: 'Study Materials',
+  questions: 'Questions',
+} as const;
 
-  const loadWeeks = useCallback(async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const data = await getStudentLabWeeksApi(labId);
-      setWeeks(data);
-    } catch (err) {
-      setError(extractApiError(err, 'Unable to load lab weeks.'));
-    } finally {
-      setIsLoading(false);
-    }
-  }, [labId]);
+export type StudentWeekTab = keyof typeof STUDENT_WEEK_TABS;
 
-  useEffect(() => {
-    loadWeeks();
-  }, [loadWeeks]);
-
-  if (error) {
-    return (
-      <div className="alert alert-error" role="alert">
-        {error}
-      </div>
-    );
-  }
-
-  if (isLoading) {
-    return <p className="loading-text">Loading weeks...</p>;
-  }
-
-  if (weeks.length === 0) {
-    return (
-      <div className="status-box">
-        <p className="status-box-title">No weeks published yet</p>
-        <p className="status-box-text">
-          Your teacher has not published any weekly labs yet.
-        </p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="lab-list">
-      {weeks.map((week) => (
-        <button
-          key={week.id}
-          type="button"
-          className="lab-list-item"
-          onClick={() => onNavigate(`/student/labs/${labId}/weeks/${week.id}`)}
-        >
-          <div className="lab-list-main">
-            <span className="lab-list-title">
-              Week {formatWeekNum(week.week_number)} &middot; {week.title}
-            </span>
-            <span className="lab-list-desc">
-              {week.question_count}{' '}
-              {week.question_count === 1 ? 'question' : 'questions'}
-            </span>
-          </div>
-          <div className="lab-list-meta">
-            <span className="link-button">Open Week &rarr;</span>
-          </div>
-        </button>
-      ))}
-    </div>
-  );
-};
-
-// 2. Student Week Details page
+// 1. Student Week Details page
 export const StudentWeekDetailPage: React.FC<{
   labId: number;
   weekId: number;
+  tab: StudentWeekTab;
   onNavigate: (path: string) => void;
-}> = ({ labId, weekId, onNavigate }) => {
-  const [week, setWeek] = useState<StudentWeekDetail | null>(null);
-  const [activeSection, setActiveSection] = useState<
-    'all' | 'instructions' | 'materials' | 'questions'
-  >('all');
-  const [isLoading, setIsLoading] = useState(true);
+}> = ({ labId, weekId, tab, onNavigate }) => {
+  // Without a tab in the address, the questions are open.
+  const weekPath = `/student/labs/${labId}/weeks/${weekId}`;
+  const cacheKey = `student-week-${labId}-${weekId}`;
+  const [week, setWeek] = useState(() => recall<StudentWeekDetail>(cacheKey));
+  const [isLoading, setIsLoading] = useState(week === null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
-      setIsLoading(true);
+      const known = recall<StudentWeekDetail>(cacheKey);
+      setWeek(known);
+      setIsLoading(known === null);
       setError(null);
       try {
         const data = await getStudentWeekDetailApi(labId, weekId);
+        remember(cacheKey, data);
         if (!cancelled) {
           setWeek(data);
         }
@@ -301,19 +238,13 @@ export const StudentWeekDetailPage: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [labId, weekId]);
+  }, [labId, weekId, cacheKey]);
 
   return (
     <section className="portal-section">
-      <div className="detail-top-bar">
-        <button
-          type="button"
-          className="link-button"
-          onClick={() => onNavigate(`/student/labs/${labId}`)}
-        >
-          &larr; {week ? week.lab_name : 'Back to Lab'}
-        </button>
-      </div>
+      <BackLink onClick={() => onNavigate(`/student/labs/${labId}`)}>
+        {week ? week.lab_name : 'Back to Lab'}
+      </BackLink>
 
       {isLoading ? (
         <p className="loading-text">Loading week details...</p>
@@ -328,41 +259,40 @@ export const StudentWeekDetailPage: React.FC<{
               <h1>
                 Week {formatWeekNum(week.week_number)} &middot; {week.title}
               </h1>
+              <div className="detail-meta-row">
+                <span className="detail-meta-item">
+                  <strong>Marks:</strong> {week.questions.reduce((sum, q) => sum + q.points, 0)}
+                </span>
+                <span className="detail-meta-item">
+                  <strong>Submitted:</strong> {week.questions.filter((q) => q.submitted).length} of{' '}
+                  {week.questions.length}
+                </span>
+                <span className="detail-meta-item">
+                  <strong>Languages:</strong>{' '}
+                  {week.allowed_languages.map((lang) => LANGUAGE_NAMES[lang]).join(', ')}
+                </span>
+                <span className="detail-meta-item">
+                  <strong>AI hints:</strong> {week.hints_enabled ? 'On' : 'Off'}
+                </span>
+              </div>
             </div>
           </div>
 
-          <div className="subtabs" role="tablist" aria-label="Week sections">
-            <button
-              type="button"
-              className={`subtab-btn ${activeSection === 'all' ? 'is-active' : ''}`}
-              onClick={() => setActiveSection('all')}
-            >
-              Overview
-            </button>
-            <button
-              type="button"
-              className={`subtab-btn ${activeSection === 'instructions' ? 'is-active' : ''}`}
-              onClick={() => setActiveSection('instructions')}
-            >
-              Instructions
-            </button>
-            <button
-              type="button"
-              className={`subtab-btn ${activeSection === 'materials' ? 'is-active' : ''}`}
-              onClick={() => setActiveSection('materials')}
-            >
-              Study Materials
-            </button>
-            <button
-              type="button"
-              className={`subtab-btn ${activeSection === 'questions' ? 'is-active' : ''}`}
-              onClick={() => setActiveSection('questions')}
-            >
-              Questions
-            </button>
-          </div>
+          <nav className="subtabs" aria-label="Week sections">
+            {(Object.keys(STUDENT_WEEK_TABS) as StudentWeekTab[]).map((key) => (
+              <button
+                key={key}
+                type="button"
+                aria-current={tab === key ? 'page' : undefined}
+                className={`subtab-btn ${tab === key ? 'is-active' : ''}`}
+                onClick={() => onNavigate(key === 'questions' ? weekPath : `${weekPath}/${key}`)}
+              >
+                {STUDENT_WEEK_TABS[key]}
+              </button>
+            ))}
+          </nav>
 
-          {(activeSection === 'all' || activeSection === 'instructions') && (
+          {tab === 'instructions' && (
             <div className="subsection">
               <h2 className="subsection-title">INSTRUCTIONS</h2>
               <div className="status-box">
@@ -373,7 +303,7 @@ export const StudentWeekDetailPage: React.FC<{
             </div>
           )}
 
-          {(activeSection === 'all' || activeSection === 'materials') && (
+          {tab === 'materials' && (
             <StudyMaterialsPanel
               id={`study-materials-student-week-${weekId}`}
               mode="student"
@@ -382,7 +312,7 @@ export const StudentWeekDetailPage: React.FC<{
             />
           )}
 
-          {(activeSection === 'all' || activeSection === 'questions') && (
+          {tab === 'questions' && (
             <div className="subsection">
               <h2 className="subsection-title">QUESTIONS</h2>
               {week.questions.length === 0 ? (
@@ -402,7 +332,9 @@ export const StudentWeekDetailPage: React.FC<{
                         <div className="lab-list-main">
                           <span className="lab-list-title">{q.title}</span>
                           <span className="lab-list-desc">
-                            {q.points} pts
+                            {q.final_score === null
+                              ? `${q.points} pts`
+                              : `Your mark: ${formatMarks(q.final_score)} / ${q.points}`}
                           </span>
                         </div>
                       </div>
@@ -419,11 +351,7 @@ export const StudentWeekDetailPage: React.FC<{
                         <button
                           type="button"
                           className="btn btn-primary btn-sm"
-                          onClick={() =>
-                            onNavigate(
-                              `/student/labs/${labId}/weeks/${weekId}/questions/${q.id}`
-                            )
-                          }
+                          onClick={() => onNavigate(`${weekPath}/questions/${q.id}`)}
                         >
                           Open Question
                         </button>
@@ -440,13 +368,21 @@ export const StudentWeekDetailPage: React.FC<{
   );
 };
 
-// 3. Student Question & Code Editor page
+/** What the exam screen needs from the editor. */
+export interface ExamEditorLink {
+  /** Set by the editor: saves unsaved code and waits for the server. */
+  saveNow: React.RefObject<(() => Promise<void>) | null>;
+  onSubmitted: (questionId: number) => void;
+}
+
+// 2. Student Question & Code Editor page
 export const StudentQuestionEditorPage: React.FC<{
   labId: number;
   weekId: number;
   questionId: number;
   onNavigate: (path: string) => void;
-}> = ({ labId, weekId, questionId, onNavigate }) => {
+  exam?: ExamEditorLink;
+}> = ({ labId, weekId, questionId, onNavigate, exam }) => {
   const [question, setQuestion] = useState<StudentQuestionDetail | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -799,6 +735,10 @@ export const StudentQuestionEditorPage: React.FC<{
         initialLang = latestSubmissionLang;
       }
 
+      if (!data.allowed_languages.includes(initialLang)) {
+        initialLang = data.allowed_languages[0];
+      }
+
       languageRef.current = initialLang;
       codeByLangRef.current = nextCodeByLang;
       lastPersistedCodeRef.current = nextPersisted;
@@ -982,6 +922,28 @@ export const StudentQuestionEditorPage: React.FC<{
     });
   };
 
+  const saveNowRef = exam?.saveNow;
+  useEffect(() => {
+    if (!saveNowRef) return;
+    saveNowRef.current = async () => {
+      if (!isInitializedRef.current) return;
+      clearDebounceTimer();
+      for (const lang of SUPPORTED_LANGUAGES) {
+        if (dirtyByLangRef.current[lang]) {
+          enqueueDraftSave({
+            ...currentContextRef.current,
+            language: lang,
+            sourceCode: codeByLangRef.current[lang],
+          });
+        }
+      }
+      await Promise.all(inFlightPromisesRef.current.values());
+    };
+    return () => {
+      saveNowRef.current = null;
+    };
+  }, [saveNowRef, clearDebounceTimer, enqueueDraftSave]);
+
   const handleRunCode = async () => {
     setRunError(null);
     setSaveMessage(null);
@@ -1059,6 +1021,7 @@ export const StudentQuestionEditorPage: React.FC<{
       setLastSavedAt(saved.submitted_at);
       setDraftError(null);
       setDraftStatus(hasNewerEdit ? 'unsaved' : 'saved');
+      exam?.onSubmitted(questionId);
       setSaveMessage(
         saved.grading_status
           ? 'Submission saved. Your score will appear in the Submissions tab.'
@@ -1074,6 +1037,10 @@ export const StudentQuestionEditorPage: React.FC<{
   const handleLoadSubmission = (sub: StudentSubmissionItem) => {
     const lang = sub.language;
     if (!isSupportedLanguage(lang)) return;
+    if (!question?.allowed_languages.includes(lang)) {
+      setSaveError('Your teacher does not allow this language here.');
+      return;
+    }
 
     clearDebounceTimer();
     languageRef.current = lang;
@@ -1122,6 +1089,7 @@ export const StudentQuestionEditorPage: React.FC<{
       ].filter(Boolean);
 
       const response = await requestHintApi({
+        question_id: questionId,
         language: payload.language,
         source_code: codeByLangRef.current[payload.language] ?? '',
         hint_level: hintLevel,
@@ -1136,7 +1104,7 @@ export const StudentQuestionEditorPage: React.FC<{
 
       return response.message;
     },
-    [execResult?.stderr, question]
+    [execResult?.stderr, question, questionId]
   );
 
   if (isLoading) {
@@ -1151,17 +1119,9 @@ export const StudentQuestionEditorPage: React.FC<{
     return (
       <div className="ws-state-shell">
         <div className="ws-state-card">
-          <div className="detail-top-bar">
-            <button
-              type="button"
-              className="link-button"
-              onClick={() =>
-                onNavigate(`/student/labs/${labId}/weeks/${weekId}`)
-              }
-            >
-              &larr; Back to Week
-            </button>
-          </div>
+          <BackLink onClick={() => onNavigate(`/student/labs/${labId}/weeks/${weekId}`)}>
+            Back to Week
+          </BackLink>
           <div className="alert alert-error" role="alert" style={{ marginBottom: 0 }}>
             {error}
           </div>
@@ -1174,15 +1134,10 @@ export const StudentQuestionEditorPage: React.FC<{
     return (
       <div className="ws-state-shell">
         <div className="ws-state-card">
+          <BackLink onClick={() => onNavigate(`/student/labs/${labId}/weeks/${weekId}`)}>
+            Back to Week
+          </BackLink>
           <p className="muted-text">Question not found.</p>
-          <button
-            type="button"
-            className="link-button"
-            style={{ marginTop: '8px' }}
-            onClick={() => onNavigate(`/student/labs/${labId}/weeks/${weekId}`)}
-          >
-            &larr; Back to Week
-          </button>
         </div>
       </div>
     );
@@ -1192,7 +1147,13 @@ export const StudentQuestionEditorPage: React.FC<{
     <div
       className={`ws-grid ${
         layout.isDescriptionMinimized ? 'is-left-minimized' : ''
-      } ${layout.isHintMinimized ? 'is-right-minimized' : ''}`}
+      } ${
+        !question.hints_enabled
+          ? 'is-right-hidden'
+          : layout.isHintMinimized
+            ? 'is-right-minimized'
+            : ''
+      }`}
       style={{ '--ws-hint-width': `${layout.hintWidth}%` } as React.CSSProperties}
     >
       {/* Left Panel — Question Description */}
@@ -1231,9 +1192,11 @@ export const StudentQuestionEditorPage: React.FC<{
               }
               className="lang-select ws-lang-select"
             >
-              <option value="python">Python 3.11</option>
-              <option value="java">Java 17</option>
-              <option value="cpp">C++ (GCC)</option>
+              {question.allowed_languages.map((lang) => (
+                <option key={lang} value={lang}>
+                  {LANGUAGE_NAMES[lang]}
+                </option>
+              ))}
             </select>
 
             {draftStatus === 'saving' && (
@@ -1283,30 +1246,34 @@ export const StudentQuestionEditorPage: React.FC<{
           </div>
 
           <div className="ws-editor-toolbar-actions">
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm ws-action-btn"
-              onClick={() =>
-                downloadTextFile(
-                  buildDownloadName(question.title, language, currentCode),
-                  currentCode
-                )
-              }
-              title="Download code"
-              aria-label="Download code"
-            >
-              <Download size={13} aria-hidden="true" />
-              <span className="ws-download-label">Download</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm ws-action-btn"
-              disabled={isRunning || isSaving}
-              onClick={handleRunCode}
-            >
-              <Play size={13} aria-hidden="true" />
-              <span>{isRunning ? 'Running...' : 'Run Code'}</span>
-            </button>
+            {!question.is_cat && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm ws-action-btn"
+                onClick={() =>
+                  downloadTextFile(
+                    buildDownloadName(question.title, language, currentCode),
+                    currentCode
+                  )
+                }
+                title="Download code"
+                aria-label="Download code"
+              >
+                <Download size={13} aria-hidden="true" />
+                <span className="ws-download-label">Download</span>
+              </button>
+            )}
+            {question.allow_run && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm ws-action-btn"
+                disabled={isRunning || isSaving}
+                onClick={handleRunCode}
+              >
+                <Play size={13} aria-hidden="true" />
+                <span>{isRunning ? 'Running...' : 'Run Code'}</span>
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-primary btn-sm ws-action-btn"
@@ -1346,7 +1313,11 @@ export const StudentQuestionEditorPage: React.FC<{
             height="100%"
             language={language}
             value={currentCode}
-            onMount={applyWeeklyAssignmentEditorRestrictions}
+            onMount={
+              question.allow_copy_paste
+                ? undefined
+                : applyWeeklyAssignmentEditorRestrictions
+            }
             onChange={handleCodeChange}
             options={{
               minimap: { enabled: false },
@@ -1354,7 +1325,7 @@ export const StudentQuestionEditorPage: React.FC<{
               lineNumbersMinChars: 3,
               scrollBeyondLastLine: false,
               automaticLayout: true,
-              contextmenu: false,
+              contextmenu: question.allow_copy_paste,
               padding: { top: 10, bottom: 10 },
             }}
           />
@@ -1435,7 +1406,7 @@ export const StudentQuestionEditorPage: React.FC<{
         </div>
       </section>
 
-      {!layout.isHintMinimized && (
+      {question.hints_enabled && !layout.isHintMinimized && (
         <PanelResizeHandle
           label="Resize AI Assistant"
           width={layout.hintWidth}
@@ -1445,14 +1416,16 @@ export const StudentQuestionEditorPage: React.FC<{
       )}
 
       {/* Right Panel — AI Hint Chatbot */}
-      <AIHintChatbot
-        questionId={question.id}
-        questionTitle={question.title}
-        language={language}
-        onRequestHint={handleRequestHint}
-        isMinimized={layout.isHintMinimized}
-        onMinimizedChange={(isHintMinimized) => updateLayout({ isHintMinimized })}
-      />
+      {question.hints_enabled && (
+        <AIHintChatbot
+          questionId={question.id}
+          questionTitle={question.title}
+          language={language}
+          onRequestHint={handleRequestHint}
+          isMinimized={layout.isHintMinimized}
+          onMinimizedChange={(isHintMinimized) => updateLayout({ isHintMinimized })}
+        />
+      )}
     </div>
   );
 };

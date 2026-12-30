@@ -222,18 +222,24 @@ export const QuestionDescriptionPanel: React.FC<
     <aside className="ws-panel ws-panel-left" aria-label="Question description">
       {/* Top breadcrumb & position */}
       <div className="ws-panel-header ws-desc-nav">
-        <button
-          type="button"
-          className="ws-back-link"
-          onClick={onBackToWeek}
-          title={`Back to Week ${formatTwoDigit(question.week_number)}: ${question.week_title}`}
-        >
-          <ArrowLeft size={14} />
-          <span className="ws-truncate">
-            Week {formatTwoDigit(question.week_number)} &middot;{' '}
-            {question.week_title}
-          </span>
-        </button>
+        {question.is_cat ? (
+          <span className="ws-panel-title-inline">Question</span>
+        ) : (
+          <button
+            type="button"
+            className="ws-back-link"
+            onClick={onBackToWeek}
+            title={`Back to Week ${formatTwoDigit(question.week_number)}: ${question.week_title}`}
+          >
+            <span className="ws-back-icon" aria-hidden="true">
+              <ArrowLeft size={15} />
+            </span>
+            <span className="ws-back-text">
+              <span className="ws-back-week">Week {formatTwoDigit(question.week_number)}</span>
+              <span className="ws-back-title ws-truncate">{question.week_title}</span>
+            </span>
+          </button>
+        )}
         <div className="ws-header-actions">
           <span className="ws-question-counter">
             {question.question_index}/{question.total_questions}
@@ -385,8 +391,12 @@ export const QuestionDescriptionPanel: React.FC<
                       <span className="ws-submission-time">
                         {formatDateTime(sub.submitted_at)}
                       </span>
-                      <ScoreText submission={sub} />
-                      <ScoreDetails submission={sub} />
+                      {!question.is_cat && (
+                        <>
+                          <ScoreText submission={sub} />
+                          <ScoreDetails submission={sub} />
+                        </>
+                      )}
                     </div>
                     <button
                       type="button"
